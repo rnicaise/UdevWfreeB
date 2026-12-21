@@ -89,6 +89,7 @@ option(UWB_BLE_DFU_APP_LAYOUT "Link app after S113 for the BLE Secure DFU bootlo
 option(UWB_BLE_ADV_ENABLED "Broadcast initiator distance in BLE advertising packets without SoftDevice" OFF)
 option(UWB_BLE_GATT_ENABLED "Expose initiator commands and telemetry over Nordic UART Service BLE GATT" OFF)
 option(UWB_BLE_GATT_STANDALONE "Diagnostic: build only a minimal S113/NUS app without UWB, SPI, or UART" OFF)
+option(UWB_V3 "Version 3 firmware: BLE only, UWB chip asleep, one image for both boxes (role read from the bootloader name)" OFF)
 option(UWB_UART_RX_DISABLED "Diagnostic: do not start UART RX or poll UART commands" OFF)
 option(UWB_UART_TX_DISABLED "Diagnostic: drop UART TX log output" OFF)
 option(UWB_SOFTDEVICE_VTOR_DIRECT "Diagnostic: point VTOR directly at the SoftDevice vector table after BLE init" OFF)
@@ -121,6 +122,10 @@ endif()
 
 if(UWB_BLE_GATT_STANDALONE AND NOT UWB_BLE_GATT_ENABLED)
     message(FATAL_ERROR "UWB_BLE_GATT_STANDALONE requires UWB_BLE_GATT_ENABLED")
+endif()
+
+if(UWB_V3 AND (NOT UWB_BLE_GATT_ENABLED OR UWB_BLE_GATT_STANDALONE))
+    message(FATAL_ERROR "UWB_V3 requires UWB_BLE_GATT_ENABLED and excludes UWB_BLE_GATT_STANDALONE")
 endif()
 
 if(UWB_BLE_GATT_ENABLED)
@@ -207,7 +212,11 @@ set_source_files_properties(
 )
 
 # Output names.
-if(UWB_PURE)
+if(UWB_V3)
+    set(TARGET_ELF version3.elf)
+    set(TARGET_HEX version3.hex)
+    set(TARGET_BASENAME version3)
+elseif(UWB_PURE)
     set(TARGET_ELF uwb_${UWB_ROLE}_pure.elf)
     set(TARGET_HEX uwb_${UWB_ROLE}_pure.hex)
     set(TARGET_BASENAME uwb_${UWB_ROLE}_pure)
@@ -273,7 +282,12 @@ set(PROJECT_SOURCES
 )
 
 # Select initiator or responder application source.
-if(UWB_BLE_GATT_STANDALONE)
+if(UWB_V3)
+    list(APPEND PROJECT_SOURCES
+        ${CMAKE_SOURCE_DIR}/src/v3/main_v3.c
+        ${CMAKE_SOURCE_DIR}/src/accel/accel.c
+    )
+elseif(UWB_BLE_GATT_STANDALONE)
     list(APPEND PROJECT_SOURCES
         ${CMAKE_SOURCE_DIR}/src/ble/ble_gatt_standalone_main.c
         ${CMAKE_SOURCE_DIR}/src/accel/accel.c
@@ -308,8 +322,6 @@ if(UWB_BLE_GATT_ENABLED)
     list(APPEND PROJECT_SOURCES
         ${CMAKE_SOURCE_DIR}/src/ble/ble_nus_bridge.c
         ${CMAKE_SOURCE_DIR}/src/ble/softdevice_svc_forwarder.S
-        ${CMAKE_SOURCE_DIR}/src/common/uwb_persistent_settings.c
-        ${CMAKE_SOURCE_DIR}/src/common/uwb_event_log.c
         ${NRF5_SDK_PATH}/components/ble/ble_services/ble_nus/ble_nus.c
         ${NRF5_SDK_PATH}/components/ble/ble_link_ctx_manager/ble_link_ctx_manager.c
         ${NRF5_SDK_PATH}/components/ble/common/ble_advdata.c
@@ -323,10 +335,17 @@ if(UWB_BLE_GATT_ENABLED)
         ${NRF5_SDK_PATH}/components/libraries/experimental_section_vars/nrf_section_iter.c
         ${NRF5_SDK_PATH}/modules/nrfx/soc/nrfx_atomic.c
     )
+    if(NOT UWB_V3)
+        # UWB range only: rule/name settings page and black box.
+        list(APPEND PROJECT_SOURCES
+            ${CMAKE_SOURCE_DIR}/src/common/uwb_persistent_settings.c
+            ${CMAKE_SOURCE_DIR}/src/common/uwb_event_log.c
+        )
+    endif()
 endif()
 
 # Custom application entrypoint.
-if(NOT UWB_BLE_GATT_STANDALONE)
+if(NOT UWB_BLE_GATT_STANDALONE AND NOT UWB_V3)
     list(APPEND PROJECT_SOURCES
         ${CMAKE_SOURCE_DIR}/src/main.c
     )

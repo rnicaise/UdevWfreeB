@@ -10,6 +10,9 @@
 
 void pyro_buzzer_beep_three_times(void);
 
+/* Single tone (blocking). */
+void pyro_buzzer_beep(uint16_t freq_hz, uint16_t duration_ms);
+
 /* Short video-game style jingle: rising C-major arpeggio C6-E6-G6-C7
  * (~300 ms, blocking). Played on the vest module when a rule triggers. */
 void pyro_buzzer_trigger_jingle(void);

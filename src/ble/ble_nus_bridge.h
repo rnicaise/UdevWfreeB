@@ -9,6 +9,7 @@ void ble_nus_bridge_init(void);
 bool ble_nus_bridge_is_connected(void);
 bool ble_nus_bridge_is_client_ready(void);
 bool ble_nus_bridge_is_advertising_enabled(void);
+bool ble_nus_bridge_is_advertising_active(void);
 bool ble_nus_bridge_read_command(char *dst, size_t dst_size);
 void ble_nus_bridge_send_line(const char *line);
 /* Blocking variant: waits for TX buffers instead of dropping. Returns

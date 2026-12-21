@@ -112,6 +112,15 @@
             }
         },
         {
+            "name": "version3_debug",
+            "inherits": "initiator_gena_ble_gatt_debug",
+            "displayName": "Version 3 (sans UWB), maître et slave (Debug)",
+            "description": "Firmware unique BLE seul : identité, mise à jour, puce UWB en sommeil",
+            "cacheVariables": {
+                "UWB_V3": "ON"
+            }
+        },
+        {
             "name": "ble_gatt_standalone_debug",
             "inherits": "initiator_gena_ble_gatt_debug",
             "displayName": "BLE GATT NUS Standalone (Debug)",
@@ -412,6 +421,10 @@
         {
             "name": "responder_gena_ble_dfu_debug",
             "configurePreset": "responder_gena_ble_dfu_debug"
+        },
+        {
+            "name": "version3_debug",
+            "configurePreset": "version3_debug"
         },
         {
             "name": "responder_release",

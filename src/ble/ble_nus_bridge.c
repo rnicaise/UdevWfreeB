@@ -319,6 +319,11 @@ bool ble_nus_bridge_is_advertising_enabled(void)
     return m_advertising_enabled;
 }
 
+bool ble_nus_bridge_is_advertising_active(void)
+{
+    return m_advertising_active;
+}
+
 bool ble_nus_bridge_read_command(char *dst, size_t dst_size)
 {
     if ((dst == NULL) || (dst_size == 0u) || (m_command_count == 0u))

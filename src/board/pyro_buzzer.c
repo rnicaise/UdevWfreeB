@@ -52,6 +52,17 @@ void pyro_buzzer_trigger_jingle(void)
     }
 }
 
+void pyro_buzzer_beep(uint16_t freq_hz, uint16_t duration_ms)
+{
+    nrf_gpio_cfg_output(PYRO_BUZZER_PIN);
+    nrf_gpio_pin_clear(PYRO_BUZZER_PIN);
+
+    if (freq_hz != 0u)
+    {
+        pyro_buzzer_freq_tone(freq_hz, duration_ms);
+    }
+}
+
 void pyro_buzzer_beep_three_times(void)
 {
     nrf_gpio_cfg_output(PYRO_BUZZER_PIN);

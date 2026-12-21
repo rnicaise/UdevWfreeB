@@ -1,8 +1,8 @@
 # Feuille de route — version 3 (sans UWB)
 
-Document de travail, ouvert le 2026-12-21. Le firmware version 3 n'existe pas
-encore. Seule la carte de migration du portail est écrite (voir 5.5), en local,
-non publiée.
+Document de travail, ouvert le 2026-12-21. État : le socle du firmware (lot 1)
+est écrit et compilé, la carte de migration du portail est écrite (voir 5.5).
+**Rien n'a encore tourné sur un boîtier**, et rien n'est publié.
 
 ## 1. Objectif
 
@@ -75,6 +75,25 @@ doit les respecter, sinon il faut reprendre le portail.
 | Commande inconnue | Réponse d'erreur, sans déconnexion ni redémarrage. |
 | Service Changed | Activé, pour que Chrome relise les services après une mise à jour. |
 
+Le socle ajoute : `CFG,GET_NAME` → `NAME,<nom>`, `PING` → `PONG`,
+`DIAG,STATUS` → `DIAG,UWB=<état>,IMU=<OK|FAIL>,RESET=<cause du dernier
+redémarrage>`. Commande inconnue : `ERR,UNKNOWN_CMD`. Rôle non reconnu :
+`ROLE,INCONNU`, nom `V3 xxxx`, trois bips graves.
+
+### 4.2 Sortie de tir du maître (constat du 2026-12-21)
+
+Dans tous les firmwares maître de la gamme UWB depuis juin, la broche P1.9
+(sortie de tir) sert aussi de broche « réveil » de la puce UWB pour le pilote
+Qorvo. **À chaque démarrage, le pilote la met à l'état haut pendant environ
+200 microsecondes** (`dwt_probe` → `wakeup_device_with_io`). Vérifié dans le
+code et dans le firmware maître compilé. L'effet sur le circuit de tir n'a
+jamais été mesuré.
+
+Le firmware version 3 ne passe pas par ce chemin : il fournit sa propre
+interface au pilote, la fonction en cause n'est pas présente dans le fichier
+produit (vérifié), et P1.9 est mise à l'état bas dès la première instruction.
+La gamme UWB n'est pas corrigée.
+
 ## 5. Migration depuis la gamme UWB
 
 ### 5.1 Ce qui est acquis
@@ -123,9 +142,20 @@ considère comme valide et le lance. Parades :
 
 - valider la première version sur un boîtier avec la sonde J-Link à portée,
   y compris une mise à jour de v300 vers v301, avant de migrer les autres ;
-- prévoir dans le firmware un retour automatique en mode mise à jour si le
-  Bluetooth ne démarre pas ;
-- ne diffuser un fichier aux autres utilisateurs qu'après ces deux validations.
+- retour automatique en mode mise à jour (écrit dans le socle, jamais essayé) :
+  un chien de garde de 10 s redémarre le boîtier s'il se bloque ou s'il reste
+  5 s sans annonce ni connexion Bluetooth ; au redémarrage suivant le firmware
+  rend la main au bootloader, qui reste joignable 2 minutes sous `TIR_DFU` ou
+  `UWBR_DFU`, puis relance le firmware. Le bootloader entretient lui-même ce
+  chien de garde pendant une mise à jour (vérifié dans le code Nordic et dans
+  les deux bootloaders compilés sur le Mac). Ce filet ne couvre pas un
+  firmware dont le Bluetooth annonce mais ne répond pas aux commandes ;
+- ne diffuser un fichier aux autres utilisateurs qu'après ces validations.
+
+Conséquence du chien de garde : il continue de tourner après une mise à jour.
+Si on réinstalle un jour un firmware qui ne le connaît pas (gamme UWB), le
+boîtier redémarre une fois, 10 s après l'installation, puis fonctionne
+normalement.
 
 ### 5.5 Carte « Migration vers la version 3 » du portail
 
@@ -168,12 +198,36 @@ ordinateur et téléphone. **Jamais essayé sur un boîtier.**
 À faire avant de diffuser : recenser, pour chaque paire à migrer, la version du
 slave et la présence de `TIR_DFU`.
 
+### 5.7 Premier essai sur boîtier (à faire)
+
+Sonde J-Link à portée, charge débranchée du maître.
+
+1. Ouvrir la page locale : `cd webapp && python3 -m http.server 8000`, puis
+   `http://localhost:8000` dans Chrome sur le Mac.
+2. Suivre la carte de migration avec `build/dfu_packages/version3_v300.zip`,
+   maître d'abord.
+3. Attendu sur le maître : deux bips au démarrage, visible sous
+   `MAITRE xxxx`, le portail affiche « version 3 — firmware 300 ».
+4. Attendu sur le slave : un bip, visible sous `SLAVE xxxx`.
+5. Dans la console du portail, `DIAG,STATUS` doit répondre
+   `DIAG,UWB=SLEEP_SENT,IMU=OK,...`.
+6. Mettre à jour chaque boîtier de v300 vers v301
+   (`version3_v301.zip`, même firmware) depuis la carte « Mise à jour
+   firmware ».
+7. Couper une mise à jour en cours, vérifier que le boîtier reste sous
+   `TIR_DFU` / `UWBR_DFU` et accepte un nouvel envoi.
+8. Mesurer la consommation, pour savoir si la puce UWB dort vraiment.
+
+Si un boîtier ne réapparaît pas après l'étape 2 : attendre 20 s et chercher
+`TIR_DFU` / `UWBR_DFU` dans Chrome (retour automatique) avant de sortir la
+sonde.
+
 ## 6. Étapes
 
 | Lot | Contenu | Validé quand |
 |---|---|---|
 | **0. Départ propre** | **Fait le 2026-12-21.** État de la gamme UWB enregistré dans git, étiquette `gamme-uwb-2026-12-21`, branche `version-3` créée. Non envoyé sur GitHub. | Les deux firmwares se compilent depuis cet état (vérifié, voir 9). |
-| **1. Socle** | Firmware commun : Bluetooth, mise à jour, identité (rôle, version) selon 4.1, puce UWB mise en sommeil, retour automatique en mise à jour si le Bluetooth ne démarre pas. | Sur un boîtier avec sonde à portée : visible dans Chrome, mise à jour v300 vers v301 réussie, mise à jour interrompue puis reprise. |
+| **1. Socle** | **Écrit et compilé le 2026-12-21** (`src/v3/main_v3.c`, configuration `version3_debug`, paquets `version3_v300.zip` et `version3_v301.zip`). Bluetooth, mise à jour, identité selon 4.1, bips de démarrage (maître 2, slave 1), puce UWB mise en sommeil, capteur initialisé, retour automatique en mise à jour. Reste : forcer le rôle à la main (5.6). | Essai 5.7 réussi sur un boîtier avec sonde à portée. **Pas encore fait.** |
 | **2. Portail et migration** | Carte de migration écrite (5.5). Reste : le portail propose lui-même le fichier (D6), adapter le reste de la page au boîtier connecté (masquer les réglages UWB en version 3), publier (D8). | Une paire réelle migrée dans l'ordre, sans sonde, en suivant la carte. |
 | **3. Mesures en direct** | Envoi continu du capteur, courbes des six axes, aide pour trouver le sens du capteur (quel axe voit la gravité). | Débit et pertes mesurés sur Android et sur Mac ; cadence retenue écrite ici. |
 | **4. Enregistrement** | Séance enregistrée par la page, export CSV avec l'horloge du boîtier, un numéro d'ordre par mesure, la date et l'heure. | Séance de 30 min relue sans trou non signalé. |
