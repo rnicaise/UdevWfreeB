@@ -1,0 +1,248 @@
+# Feuille de route — version 3 (sans UWB)
+
+Document de travail, ouvert le 2026-12-21. Le firmware version 3 n'existe pas
+encore. Seule la carte de migration du portail est écrite (voir 5.5), en local,
+non publiée.
+
+## 1. Objectif
+
+Disposer vite d'un système simple pour **collecter des mesures et fiabiliser les
+algorithmes de chute** :
+
+- on se connecte en Bluetooth à **chacun des deux boîtiers**, depuis Chrome
+  (Android, PC ou Mac) ;
+- on met à jour leur firmware, on voit les axes du capteur en direct, on les
+  enregistre ;
+- le boîtier maître évalue seul la logique de chute et **bipe à chaque chute
+  reconnue** ;
+- l'UWB n'est plus utilisé pour l'instant.
+
+## 2. Vocabulaire
+
+| Terme | Sens |
+|---|---|
+| **Maître** | Le boîtier qui a le circuit de déclenchement. Aujourd'hui il porte le firmware « responder » et apparaît sous `TIR_DFU` en mise à jour. |
+| **Slave** | L'autre boîtier. Aujourd'hui il porte le firmware « initiator », apparaît sous `UWB` dans le portail et sous `UWBR_DFU` en mise à jour. |
+| **Gamme UWB** | Les firmwares actuels : slave jusqu'à v14, maître jusqu'à v3. |
+| **Version 3** | La nouvelle version sans UWB, objet de ce document. Firmwares numérotés à partir de 300. |
+
+Contrôle physique à faire une fois avant de migrer, charge débranchée : lancer
+« Tir test (compte à rebours 10 s) » depuis le portail. Le boîtier qui bipe
+pendant 10 s est le maître.
+
+## 3. Ce que fait la version 3
+
+| Fonction | Maître | Slave |
+|---|---|---|
+| Connexion Bluetooth depuis Chrome | oui | oui |
+| Mise à jour du firmware par le portail | oui | oui |
+| Identité visible (rôle, version, gamme) | oui | oui |
+| Axes du capteur en direct (accéléromètre et gyroscope) | oui | oui |
+| Enregistrement d'une séance, horodaté | oui | oui |
+| Logique de chute interne | oui | non |
+| Bip à chaque chute reconnue | oui | non |
+| UWB | non | non |
+| Mise à feu de la charge | non (décision D1) | sans objet |
+
+Pendant une séance, la connexion Bluetooth reste ouverte et c'est la page
+Chrome qui enregistre. Sans téléphone connecté, le maître continue d'évaluer la
+logique et de biper.
+
+## 4. Comment distinguer la version 3
+
+- **Numéros de firmware de 300 à 399.** La gamme UWB s'arrête à 14.
+- **Nom Bluetooth** qui donne le rôle : `MAITRE xxxx` ou `SLAVE xxxx`, où
+  `xxxx` identifie le boîtier (pour distinguer plusieurs paires).
+- **Portail** : il affiche la gamme et le rôle dès la connexion, et ne montre
+  que les réglages qui existent sur le boîtier connecté. Il doit continuer de
+  parler aux boîtiers de la gamme UWB, sinon on ne peut pas les migrer.
+- **Fichiers** : `version3_v300.zip`, jamais le mot « initiator » ou
+  « responder ».
+- **Code** : nouvelle branche, séparée de `feature/ota-basic-uwb`.
+
+### 4.1 Ce que le portail attend du firmware version 3
+
+La carte de migration est déjà écrite sur ces hypothèses. Le firmware du lot 1
+doit les respecter, sinon il faut reprendre le portail.
+
+| Point | Attendu |
+|---|---|
+| Service Bluetooth | Le même qu'aujourd'hui (NUS), annoncé en permanence. |
+| Nom Bluetooth | `MAITRE xxxx` ou `SLAVE xxxx`. |
+| `CFG,GET_ROLE` | Répond `ROLE,MAITRE` ou `ROLE,SLAVE`. |
+| `CFG,GET_FW` | Répond `FW,<numéro>,<date>` avec un numéro de 300 ou plus. |
+| `BOOT,DFU` | Inchangé : passe en mode mise à jour. |
+| Commande inconnue | Réponse d'erreur, sans déconnexion ni redémarrage. |
+| Service Changed | Activé, pour que Chrome relise les services après une mise à jour. |
+
+## 5. Migration depuis la gamme UWB
+
+### 5.1 Ce qui est acquis
+
+Vérifié dans le code et dans la configuration des bootloaders présents sur le
+Mac de développement :
+
+- nos deux boîtiers ont déjà le bootloader de mise à jour Bluetooth : aucune
+  sonde n'est nécessaire pour changer de gamme. **Ce n'est pas vérifié pour les
+  boîtiers des autres utilisateurs** (voir 5.6) ;
+- le maître n'a pas de Bluetooth en fonctionnement. Il ne passe en mise à jour
+  que sur un ordre relayé par UWB depuis le slave (bouton « Boîtier de tir →
+  DFU », firmware slave v11 ou plus), ou par son port série ;
+- les bootloaders refusent un firmware non signé et un numéro de version
+  inférieur à celui installé. Ils **acceptent le même numéro** (réglage
+  `NRF_DFU_APP_ACCEPT_SAME_VERSION` à 1, relevé dans les deux configurations) :
+  on peut renvoyer un fichier après un transfert raté. `docs/ota-specification.md`
+  dit à tort que le même numéro est refusé.
+
+### 5.2 Ordre impératif : le maître d'abord
+
+1. Lire la version du slave dans le portail. Si elle est inférieure à 11, le
+   mettre d'abord à jour dans la gamme UWB (v14).
+2. Les deux boîtiers allumés et proches : « Boîtier de tir → DFU », puis
+   envoyer le firmware version 3 au boîtier `TIR_DFU`.
+3. Vérifier que le maître apparaît dans Chrome sous son nouveau nom.
+4. Seulement ensuite, mettre à jour le slave avec le firmware version 3.
+
+**Si le slave est migré en premier, plus rien ne peut envoyer le maître en mise
+à jour sans fil.** Il faut alors la sonde J-Link. Le portail demande une
+confirmation avant d'envoyer un firmware version 3 à un slave dont le maître
+n'a pas été vu en version 3.
+
+### 5.3 Retour arrière
+
+Les bootloaders restent en place : on peut revenir à un firmware avec UWB par
+le portail. Mais le numéro de version ne peut pas redescendre. Un futur
+firmware avec UWB devra donc porter un numéro supérieur à celui de la version 3
+installée : 300 à 399 pour la version 3, 400 et plus pour la suite.
+
+### 5.4 Risque principal
+
+Un firmware version 3 qui démarre mais dont le Bluetooth ou la commande de mise
+à jour est cassé laisse le boîtier inaccessible sans sonde : le bootloader le
+considère comme valide et le lance. Parades :
+
+- valider la première version sur un boîtier avec la sonde J-Link à portée,
+  y compris une mise à jour de v300 vers v301, avant de migrer les autres ;
+- prévoir dans le firmware un retour automatique en mode mise à jour si le
+  Bluetooth ne démarre pas ;
+- ne diffuser un fichier aux autres utilisateurs qu'après ces deux validations.
+
+### 5.5 Carte « Migration vers la version 3 » du portail
+
+Écrite dans `webapp/index.html`, en haut de la page. **Non publiée** : sans
+firmware version 3, la procédure ne peut pas aboutir.
+
+- Deux cases à cocher avant de commencer : charge débranchée du maître, boîtiers
+  allumés et proches.
+- Sept étapes, dont l'état se met à jour seul : charger le fichier, connecter le
+  slave, envoyer l'ordre au maître, mettre à jour le maître, vérifier le maître,
+  mettre à jour le slave, vérifier le slave.
+- Protections :
+  - l'étape « maître » n'envoie le fichier qu'à un appareil nommé `TIR_DFU` ;
+  - l'étape « slave » reste fermée tant que le maître n'a pas été vu en
+    version 3 (ou que l'utilisateur ne l'a pas attesté, après un rechargement
+    de page) ;
+  - la carte « Mise à jour firmware » du bas demande une confirmation avant
+    d'envoyer un fichier version 3 à un slave dont le maître n'est pas fait ;
+  - un slave en firmware inférieur à 11 est signalé : il ne sait pas
+    transmettre l'ordre au maître et doit d'abord passer en v14.
+- Le numéro de version est lu dans le fichier lui-même (300 ou plus = version 3).
+
+Testé sans boîtier : faux Bluetooth dans Node, lecture du numéro sur les 17
+paquets réels de `build/dfu_packages`, rendu contrôlé dans Chrome en largeur
+ordinateur et téléphone. **Jamais essayé sur un boîtier.**
+
+### 5.6 Boîtiers des autres utilisateurs : ce qui peut bloquer
+
+- **Maître sans bootloader de mise à jour Bluetooth.** Il n'apparaît jamais
+  sous `TIR_DFU` : migration impossible sans sonde. La carte le dit à
+  l'étape 4 et demande de ne pas toucher au slave.
+- **Maître avec un bootloader nommé `UWBR_DFU`.** L'étape 4 le refuse. Et avec
+  la décision D2, le firmware version 3 le prendrait pour un slave. Il faudra
+  un moyen de forcer le rôle (commande réservée, à définir au lot 1).
+- **Slave en firmware inférieur à 11.** Il faut lui fournir aussi le paquet v14
+  de la gamme UWB.
+- **Clé de signature.** Les boîtiers n'acceptent que les fichiers signés avec
+  notre clé ; vrai seulement si leurs bootloaders ont été produits avec elle.
+
+À faire avant de diffuser : recenser, pour chaque paire à migrer, la version du
+slave et la présence de `TIR_DFU`.
+
+## 6. Étapes
+
+| Lot | Contenu | Validé quand |
+|---|---|---|
+| **0. Départ propre** | **Fait le 2026-12-21.** État de la gamme UWB enregistré dans git, étiquette `gamme-uwb-2026-12-21`, branche `version-3` créée. Non envoyé sur GitHub. | Les deux firmwares se compilent depuis cet état (vérifié, voir 9). |
+| **1. Socle** | Firmware commun : Bluetooth, mise à jour, identité (rôle, version) selon 4.1, puce UWB mise en sommeil, retour automatique en mise à jour si le Bluetooth ne démarre pas. | Sur un boîtier avec sonde à portée : visible dans Chrome, mise à jour v300 vers v301 réussie, mise à jour interrompue puis reprise. |
+| **2. Portail et migration** | Carte de migration écrite (5.5). Reste : le portail propose lui-même le fichier (D6), adapter le reste de la page au boîtier connecté (masquer les réglages UWB en version 3), publier (D8). | Une paire réelle migrée dans l'ordre, sans sonde, en suivant la carte. |
+| **3. Mesures en direct** | Envoi continu du capteur, courbes des six axes, aide pour trouver le sens du capteur (quel axe voit la gravité). | Débit et pertes mesurés sur Android et sur Mac ; cadence retenue écrite ici. |
+| **4. Enregistrement** | Séance enregistrée par la page, export CSV avec l'horloge du boîtier, un numéro d'ordre par mesure, la date et l'heure. | Séance de 30 min relue sans trou non signalé. |
+| **5. Logique de chute** | Sur le maître : les trois règles (OTB, low side appui réduit, low side appui très faible), montage du capteur réglé depuis le portail, bip à chaque chute, événement horodaté envoyé à la page. | Mêmes instants de déclenchement que la simulation sur des signaux rejoués ; essais manuels notés. |
+| **6. Conditions réglables** | Seuils et durées modifiables depuis le portail, gardés en mémoire. | Un seuil changé depuis le portail change le comportement sans nouveau firmware. |
+| **7. Hors connexion** (option) | Le maître garde en mémoire les chutes reconnues, avec quelques secondes de mesures, pour relecture ultérieure. | Chute reconnue téléphone éteint, relue ensuite avec sa date. |
+
+Hors périmètre pour l'instant : mise à feu réelle, retour de l'UWB, application
+iPhone.
+
+## 7. Décisions
+
+Prises (confirmées le 2026-12-21) :
+
+- **D1. Mise à feu.** En version 3, la sortie de tir n'est jamais activée. Le
+  maître bipe seulement, puis se réarme seul après un court délai.
+- **D2. Un seul fichier pour les deux boîtiers.** Le firmware lit le nom du
+  bootloader déjà présent (`TIR_DFU` ou `UWBR_DFU`) pour savoir s'il est maître
+  ou slave. On ne peut plus envoyer le mauvais fichier au mauvais boîtier.
+  Faisabilité vérifiée sur les binaires des bootloaders, pas encore sur un
+  boîtier.
+- **D5. Nom.** « Version 3 » ; nom Bluetooth `MAITRE xxxx` / `SLAVE xxxx`.
+- **D6. Diffusion du fichier.** Le portail propose lui-même le fichier
+  version 3, et le paquet v14 de la gamme UWB pour les slaves trop anciens. Le
+  choix manuel d'un fichier reste possible. Conséquence : le portail étant
+  public, ces fichiers deviennent téléchargeables par n'importe qui. Les
+  boîtiers n'acceptent que nos fichiers signés, et la clé de signature ne
+  quitte pas le Mac de développement. Pas encore codé.
+- **D8. Publication.** La carte de migration n'est mise en ligne qu'avec le
+  firmware version 3 validé.
+
+Encore ouvertes :
+
+- **D3. Cadence du capteur.** 400 mesures par seconde sur les deux boîtiers
+  (nécessaire aux règles), ou moins sur le slave.
+- **D4. Délai de réarmement après un bip.** Valeur à choisir (quelques
+  secondes).
+- **D7. Numérotation.** 300 à 399 retenu pour coller au nom « version 3 » ;
+  choix fait en écrivant la carte de migration, à valider.
+
+## 8. Points à mesurer, non acquis
+
+- **Débit Bluetooth vers Chrome.** Les réglages actuels sont au minimum
+  (paquets de 20 octets). Il faut les agrandir et mesurer ce qui passe
+  réellement à 400 mesures par seconde.
+- **Enregistrement long sur téléphone.** Chrome peut suspendre une page quand
+  l'écran s'éteint. À tester ; au besoin la page demandera de garder l'écran
+  allumé.
+- **Autonomie.** Elle devrait augmenter sans UWB, à condition que la puce UWB
+  soit bien en sommeil. À mesurer.
+- **Sens du capteur dans chaque boîtier.** Inconnu aujourd'hui ; le lot 3 sert
+  aussi à le relever.
+
+## 9. État du code au départ
+
+- Tout le travail fait depuis le 31 août est enregistré dans git sur la
+  branche `feature/ota-basic-uwb`, étiquette `gamme-uwb-2026-12-21`. La
+  version 3 se développe sur la branche `version-3`.
+- Cet état se compile (slave et maître, aucun avertissement, vérifié le
+  2026-12-21 dans un dossier séparé). **Il n'a jamais tourné sur un boîtier.**
+- La réécriture de la logique de chute (`src/common/fall_detect.c`, les trois
+  nouvelles règles) est donc compilée mais **jamais testée**. Son calcul ne
+  dépend pas de l'UWB : il sera repris au lot 5, après validation.
+- Les paquets v14 (slave) et v3 (maître) contiennent encore l'ancienne logique
+  de chute. **Ils ne sont pas dans git** (dossier `build/` exclu) et on ne peut
+  plus les reconstruire à l'identique : le code enregistré contient des
+  modifications faites après eux. Les fichiers `build/dfu_packages/*.zip` du
+  Mac de développement sont les seuls exemplaires.
+- Non enregistrés, laissés en place : `samples/` (188 Mo de mesures) et
+  `log.log`.
+- La version de la simulation qui contient les nouveaux seuils n'est pas sur le
+  Mac de développement : la logique a été écrite d'après leur description.

@@ -58,6 +58,27 @@
   .kv dd { margin: 0; font-family: ui-monospace, monospace; }
   .note { color: var(--muted); font-size: 12.5px; margin-top: 6px; }
   #unsupported { display: none; border-color: var(--err); color: var(--err); }
+  #migCard { border-color: var(--accent); }
+  #migCard > summary { cursor: pointer; font-weight: 600; }
+  #migCard[open] > summary { margin-bottom: 8px; }
+  label.check { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; }
+  .steps { list-style: none; margin: 12px 0 0; padding: 0; counter-reset: step; }
+  .steps > li { counter-increment: step; position: relative; padding: 10px 0 10px 36px; border-top: 1px solid var(--border); }
+  .steps > li::before {
+    content: counter(step); position: absolute; left: 0; top: 10px; width: 24px; height: 24px;
+    border: 1px solid var(--border); border-radius: 50%; text-align: center; line-height: 22px;
+    font-size: 12.5px; color: var(--muted);
+  }
+  .steps > li.now::before { border-color: var(--accent); color: var(--accent); }
+  .steps > li.done::before { content: "✓"; background: var(--ok); border-color: var(--ok); color: #04101f; }
+  .steps > li.blocked::before { content: "!"; border-color: var(--err); color: var(--err); }
+  .steps .title { font-weight: 600; }
+  .steps .help { color: var(--muted); font-size: 13px; margin: 2px 0 6px; }
+  .steps .state { font-size: 13px; }
+  .steps .state:empty { display: none; }
+  .steps > li.done .state { color: var(--ok); }
+  .steps > li.blocked .state { color: var(--err); }
+  #migDone { display: none; border-top: 1px solid var(--border); padding-top: 10px; color: var(--ok); }
 </style>
 </head>
 <body>
@@ -68,6 +89,85 @@
   Web Bluetooth non disponible. Utiliser Chrome ou Edge (macOS, Windows, Linux, Android),
   et servir la page en HTTPS ou depuis localhost.
 </div>
+
+<details class="card" id="migCard" open>
+  <summary>Migration vers la version 3 (sans UWB)</summary>
+  <div class="note">
+    À faire une fois par paire de boîtiers. En version 3, chaque boîtier se connecte directement
+    en Bluetooth et l'UWB n'est plus utilisé.<br>
+    <b>Maître</b> : le boîtier qui porte le circuit de déclenchement. <b>Slave</b> : l'autre,
+    celui qui apparaît aujourd'hui sous le nom « UWB ».<br>
+    <b>L'ordre compte : le maître d'abord.</b> Si le slave passe en version 3 avant lui,
+    le maître ne peut plus être mis à jour sans sonde.
+  </div>
+  <div class="row" style="margin-top:10px">
+    <label class="check"><input type="checkbox" id="migChkCharge"> La charge est débranchée du maître.</label>
+  </div>
+  <div class="row">
+    <label class="check"><input type="checkbox" id="migChkPower"> Les deux boîtiers sont allumés, chargés, à moins d'un mètre l'un de l'autre.</label>
+  </div>
+  <ol class="steps">
+    <li id="migStep1">
+      <div class="title">Charger le firmware version 3</div>
+      <div class="help">Le fichier .zip qui vous a été fourni. Le même fichier sert aux deux boîtiers.</div>
+      <div class="row"><input type="file" id="migFile" accept=".zip" style="color:var(--muted)"></div>
+      <div class="state" id="migState1"></div>
+    </li>
+    <li id="migStep2">
+      <div class="title">Connecter le slave</div>
+      <div class="help">Bouton « Connecter » plus bas, puis choisir le slave dans la liste : « UWB »,
+        ou le nom que vous lui avez donné.</div>
+      <div class="state" id="migState2"></div>
+    </li>
+    <li id="migStep3">
+      <div class="title">Passer le maître en mode mise à jour</div>
+      <div class="help">L'ordre part du slave. La page se déconnecte seule et les voyants du maître
+        s'éteignent. Il reste alors 2 minutes pour l'étape 4.</div>
+      <div class="row"><button id="btnMigOrder" disabled>Envoyer l'ordre au maître</button></div>
+      <div class="state" id="migState3"></div>
+    </li>
+    <li id="migStep4">
+      <div class="title">Mettre à jour le maître</div>
+      <div class="help">Dans la liste, choisir « TIR_DFU ». S'il n'y est pas, reprendre aux étapes 2 et 3.
+        Après deux essais sans le voir, arrêter et ne pas toucher au slave : ce maître ne peut pas
+        être mis à jour sans fil.</div>
+      <div class="row"><button id="btnMigMaster" disabled>Mettre à jour le maître</button></div>
+      <div class="state" id="migState4"></div>
+    </li>
+    <li id="migStep5">
+      <div class="title">Vérifier le maître</div>
+      <div class="help">Attendre 10 secondes, « Connecter », choisir « MAITRE … ».
+        Une fois reconnu, « Déconnecter ».</div>
+      <div class="row">
+        <label class="check"><input type="checkbox" id="migChkMaster"> Déjà fait pour cette paire : j'ai vu le maître sous le nom « MAITRE … ».</label>
+      </div>
+      <div class="state" id="migState5"></div>
+    </li>
+    <li id="migStep6">
+      <div class="title">Mettre à jour le slave</div>
+      <div class="help">« Connecter », choisir le slave (« UWB »), puis :</div>
+      <div class="row"><button id="btnMigSlave" disabled>Mettre à jour le slave</button></div>
+      <div class="state" id="migState6"></div>
+    </li>
+    <li id="migStep7">
+      <div class="title">Vérifier le slave</div>
+      <div class="help">Attendre 10 secondes, « Connecter », choisir « SLAVE … ».</div>
+      <div class="state" id="migState7"></div>
+    </li>
+  </ol>
+  <div class="row">
+    <span id="migDfuStatus" class="note"></span>
+  </div>
+  <div class="row">
+    <progress id="migDfuProgress" max="100" value="0" style="width:100%;display:none"></progress>
+  </div>
+  <div id="migDone">
+    <div class="row">
+      <span>Migration terminée pour cette paire.</span>
+      <button id="btnMigReset">Migrer une autre paire</button>
+    </div>
+  </div>
+</details>
 
 <div class="card">
   <div class="row">
@@ -90,6 +190,7 @@
     <dt>Firmware</dt><dd id="stFw">—</dd>
     <dt>Profil UWB</dt><dd id="stProfile">—</dd>
     <dt>TX power</dt><dd id="stTxpwr">—</dd>
+    <dt>Cadence UWB</dt><dd id="stCadence">—</dd>
     <dt>Armement</dt><dd id="stArm">—</dd>
   </dl>
   <div class="row" style="margin-top:10px">
@@ -126,6 +227,21 @@
     </select>
     <button id="btnSetTxpwr" disabled>Appliquer</button>
   </div>
+  <div class="row">
+    <label>Cadence</label>
+    <select id="selCadence">
+      <option value="0" selected>Maximum (défaut)</option>
+      <option value="10">100 mesures/s (10 ms)</option>
+      <option value="20">50 mesures/s (20 ms)</option>
+      <option value="50">20 mesures/s (50 ms)</option>
+      <option value="100">10 mesures/s (100 ms)</option>
+    </select>
+    <button id="btnSetCadence" disabled>Appliquer</button>
+  </div>
+  <div class="note">Cadence réduite (fw v13+) : moins de mesures UWB pour économiser la batterie du boîtier selle.
+    La règle n'est évaluée qu'à chaque mesure : le délai de détection augmente d'autant.
+    L'ordre de tir reste relayé à pleine cadence. Le boîtier redémarre après enregistrement
+    (armé si une règle est enregistrée).</div>
 </div>
 
 <div class="card">
@@ -137,12 +253,51 @@
     <button id="btnDisarm" disabled>Désarmer</button>
   </div>
   <div class="row">
-    <button id="btnFire" class="danger" disabled>Tester la mise à feu</button>
+    <button id="btnFireCountdown" class="danger" disabled>Tir test (compte à rebours 10 s)</button>
+    <button id="btnFire" class="danger" disabled>Tir test immédiat</button>
     <button id="btnDfu" disabled>Redémarrer en DFU</button>
   </div>
   <div class="note">Chaque condition doit rester vraie pendant sa durée (0 = immédiat).
-    ET = conditions simultanées (prioritaire sur OU). Inclinaison mesurée par rapport à la verticale.
+    ET = conditions simultanées (prioritaire sur OU). Inclinaison : celle de l'émetteur (boîtier selle) ou
+    du récepteur (veste = boîtier de tir, fw v13+), par rapport à la verticale ou par rapport à l'orientation
+    au moment de l'armement (« réf. armement » : armer avec le boîtier concerné allumé et en position).
     Après armement, le boîtier reset et saute la fenêtre BLE au boot suivant tant qu'il est armé.</div>
+</div>
+
+<div class="card">
+  <h2>Veste — logique de chute n°1</h2>
+  <div class="row">
+    <label>Roulis</label>
+    <select id="selVestRoll">
+      <option value="" selected>— choisir l'axe —</option>
+      <option value="X">Gyroscope X</option>
+      <option value="Y">Gyroscope Y</option>
+      <option value="Z">Gyroscope Z</option>
+      <option value="T">Rotation totale (3 axes)</option>
+    </select>
+  </div>
+  <div class="row">
+    <label>Bascule avant</label>
+    <select id="selVestForward">
+      <option value="" selected>— choisir l'axe —</option>
+      <option value="X">Gyroscope X</option>
+      <option value="Y">Gyroscope Y</option>
+      <option value="Z">Gyroscope Z</option>
+      <option value="T">Rotation totale (3 axes)</option>
+    </select>
+  </div>
+  <div class="row">
+    <button id="btnVestArm" disabled>Armer la veste</button>
+    <button id="btnVestDisarm" disabled>Désarmer la veste</button>
+  </div>
+  <div class="note">Logique évaluée par la veste sur son propre capteur, même sans liaison UWB
+    (firmware boîtier selle v14+, veste v3+). Une seule règle suffit pour tirer :
+    perte d'appui (moins de 0,62 g, roulis de plus de 30 °/s et 2,4° cumulés, pendant 186 ms),
+    bascule latérale (moins de 0,275 g, roulis de plus de 28 °/s et 2° cumulés, pendant 36 ms),
+    bascule avant (plus de 145 °/s et 29° cumulés, sous 7,9 g, pendant 5 ms).
+    L'ordre est relayé par le boîtier selle après déconnexion. La veste répond par des bips :
+    deux montants = armée, un long grave = désarmée, trois graves = refus (capteur indisponible).
+    Elle repart désarmée à chaque allumage et après un tir.</div>
 </div>
 
 <div class="card">
@@ -152,14 +307,16 @@
   </div>
   <div class="row">
     <button id="btnDfuStart" disabled>Mettre à jour</button>
+    <button id="btnRespDfu" disabled>Boîtier de tir → DFU</button>
     <span id="dfuStatus" class="note"></span>
   </div>
   <div class="row">
     <progress id="dfuProgress" max="100" value="0" style="width:100%;display:none"></progress>
   </div>
-  <div class="note">Package .zip signé (nrfutil). Étape 1 : redémarre le boîtier en mode DFU.
-    Étape 2 : choisir « UWBR_DFU » dans la fenêtre Bluetooth pour flasher.
-    Les captures boîte noire peuvent être perdues pendant la mise à jour.</div>
+  <div class="note">Package .zip signé (nrfutil). Boîtier selle : « Redémarrer en DFU » puis choisir « UWBR_DFU ».
+    Boîtier de tir (veste) : « Boîtier de tir → DFU » (déconnexion automatique, ses LEDs s'éteignent),
+    puis choisir le .zip responder, « Mettre à jour » et sélectionner « TIR_DFU ».
+    Si rien ne se passe pendant 2 min, le boîtier revient en mode normal tout seul.</div>
 </div>
 
 <div class="card">
@@ -171,7 +328,8 @@
   </div>
   <div id="logSlots" style="margin-top:8px"></div>
   <div class="note">Une capture est créée à chaque déclenchement de la règle (ou
-    « Tester la mise à feu ») : ~4,5 s avant + ~0,5 s après, à pleine cadence,
+    « Tester la mise à feu ») : ~4,5 s avant + ~0,5 s après à cadence maximale
+    (en cadence réduite, l'historique est plus long mais moins détaillé),
     avec distance UWB + accéléromètres émetteur et récepteur. 3 emplacements en rotation.</div>
 </div>
 
@@ -192,11 +350,18 @@ const NUS_RX      = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"; // write
 const NUS_TX      = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"; // notify
 
 let device = null, rxChar = null, rxBuffer = "";
+let fwVersion = 0; // version applicative lue par CFG,GET_FW (0 = inconnue)
+let boxRole = "";  // rôle annoncé par le boîtier connecté (CFG,GET_ROLE)
+
+// Version 3 (sans UWB) : firmwares numérotés à partir de 300, rôles MAITRE / SLAVE.
+const V3_MIN_FW = 300;
+const RELAY_MIN_FW = 11;           // premier firmware slave qui relaie l'ordre de mise à jour au maître
+const MASTER_DFU_NAME = "TIR_DFU"; // nom du maître en mode mise à jour
 
 const $ = id => document.getElementById(id);
 const logEl = $("log");
-const connectedButtons = ["btnDisconnect","btnRefresh","btnSetProfile","btnSetTxpwr",
-  "btnRuleAdd","btnRuleArm","btnDisarm","btnFire","btnDfu","btnSend","cmdInput",
+const connectedButtons = ["btnDisconnect","btnRefresh","btnSetProfile","btnSetTxpwr","btnSetCadence",
+  "btnRuleAdd","btnRuleArm","btnDisarm","btnVestArm","btnVestDisarm","btnFire","btnFireCountdown","btnDfu","btnRespDfu","btnSend","cmdInput",
   "btnSetName","nameInput","btnLogList","btnLogClear"];
 
 if (!navigator.bluetooth) $("unsupported").style.display = "block";
@@ -215,6 +380,7 @@ function setState(state, label) {
   const on = state === "connected";
   connectedButtons.forEach(id => $(id).disabled = !on);
   $("btnConnect").disabled = on || state === "connecting";
+  renderMigration();
 }
 
 function handleLine(text) {
@@ -230,8 +396,29 @@ function handleLine(text) {
   const cls = text.startsWith("ACK") ? "rx ack" : text.startsWith("ERR") ? "rx err" : "rx";
   log(text, cls);
   // Mise à jour de l'état affiché
-  if (text.startsWith("ROLE,"))            $("stRole").textContent = text.slice(5);
-  else if (text.startsWith("FW,"))         { const p = text.slice(3).split(","); $("stFw").textContent = `v${p[0]} (${p[1] || "?"})`; }
+  if (text.startsWith("ROLE,")) {
+    boxRole = text.slice(5);
+    $("stRole").textContent = boxRole;
+    migNoteIdentity();
+  }
+  else if (text.startsWith("FW,")) {
+    const p = text.slice(3).split(",");
+    fwVersion = parseInt(p[0], 10) || 0;
+    $("stFw").textContent = fwVersion >= V3_MIN_FW
+      ? `version 3 — firmware ${p[0]} (${p[1] || "?"})` : `v${p[0]} (${p[1] || "?"})`;
+    // Une commande inconnue fait redémarrer un firmware plus ancien :
+    // n'interroger la cadence UWB que de la v13 à la fin de la gamme UWB.
+    if (fwVersion >= V3_MIN_FW) $("stCadence").textContent = "—";
+    else if (fwVersion >= 13) send("CFG,GET_CADENCE");
+    else $("stCadence").textContent = "maximum (réglable à partir du fw v13)";
+    migNoteIdentity();
+  }
+  else if (text === "ACK,RESP_DFU_FORWARD_ARMED") { mig.orderSent = true; renderMigration(); }
+  else if (text.startsWith("CADENCE,"))    showCadence(parseInt(text.slice(8), 10));
+  else if (text.startsWith("ACK,CADENCE,")) {
+    showCadence(parseInt(text.split(",")[2], 10));
+    if (text.includes("SAVED")) log("Sauvegardé — le boîtier redémarre et se déconnecte", "sys");
+  }
   else if (text.startsWith("NAME,"))       { $("stName").textContent = text.slice(5); $("nameInput").value = text.slice(5); }
   else if (text.startsWith("PROFILE,"))    $("stProfile").textContent = text.slice(8);
   else if (text.startsWith("TXPWR,"))      $("stTxpwr").textContent = text.slice(6);
@@ -244,6 +431,13 @@ function handleLine(text) {
     if (text.includes("SAVED")) log("Sauvegardé — le boîtier redémarre et se déconnecte", "sys");
   }
   else if (text.startsWith("ACK,NAME,"))   $("stName").textContent = text.split(",")[2];
+}
+
+function showCadence(ms) {
+  if (isNaN(ms)) return;
+  $("stCadence").textContent = ms === 0 ? "maximum" : `~${Math.round(1000 / ms)} mesures/s (${ms} ms)`;
+  const sel = $("selCadence");
+  if ([...sel.options].some(o => +o.value === ms)) sel.value = String(ms);
 }
 
 function onNotify(event) {
@@ -259,7 +453,8 @@ function onNotify(event) {
 function onDisconnected() {
   setState("", "Déconnecté");
   log("Boîtier déconnecté (retour en mode UWB si commande envoyée)", "sys");
-  device = null; rxChar = null; rxBuffer = "";
+  device = null; rxChar = null; rxBuffer = ""; fwVersion = 0; boxRole = "";
+  renderMigration();
 }
 
 async function connect() {
@@ -330,11 +525,23 @@ $("btnSetName").onclick = () => {
   send(`CFG,NAME,${name}`);
 };
 $("btnSetTxpwr").onclick = () => send(`CFG,TXPWR,${$("selTxpwr").value}`);
+$("btnSetCadence").onclick = () => {
+  if (fwVersion < 13) { log("Cadence réglable à partir du firmware v13", "rx err"); return; }
+  send(`CFG,CADENCE,${$("selCadence").value}`);
+};
 
 // --- Builder de logique de déclenchement ---
+// [jeton protocole, libellé du menu, libellé court de l'état]
+const RULE_SOURCES = [
+  ["DIST", "Distance", "Dist."],
+  ["TILT", "Inclinaison émetteur (boîtier selle)", "Incl. émetteur"],
+  ["TILTREL", "Inclinaison émetteur (boîtier selle), réf. armement", "Incl. rel. émetteur"],
+  ["RTILT", "Inclinaison récepteur (veste)", "Incl. récepteur"],
+  ["RTILTREL", "Inclinaison récepteur (veste), réf. armement", "Incl. rel. récepteur"],
+];
 let ruleConds = [{ src: "DIST", op: "GT", val: 2.0, ms: 0, link: "END" }];
 
-function ruleUnit(src) { return src === "TILT" ? "°" : "m"; }
+function ruleUnit(src) { return src === "DIST" ? "m" : "°"; }
 
 function renderRule() {
   const host = $("ruleRows");
@@ -349,8 +556,7 @@ function renderRule() {
         <option value="OR"${ruleConds[i - 1].link === "OR" ? " selected" : ""}>OU</option>
       </select>` : `<span style="color:var(--muted)">Si</span>`}
       <select data-i="${i}" data-k="src">
-        <option value="DIST"${c.src === "DIST" ? " selected" : ""}>Distance</option>
-        <option value="TILT"${c.src === "TILT" ? " selected" : ""}>Inclinaison</option>
+        ${RULE_SOURCES.map(([v, label]) => `<option value="${v}"${c.src === v ? " selected" : ""}>${label}</option>`).join("")}
       </select>
       <select data-i="${i}" data-k="op">
         <option value="GT"${c.op === "GT" ? " selected" : ""}>&gt;</option>
@@ -389,6 +595,10 @@ $("btnRuleAdd").onclick = () => {
 };
 
 $("btnRuleArm").onclick = () => {
+  if (fwVersion < 13 && ruleConds.some(c => c.src.startsWith("RTILT"))) {
+    log("Inclinaison du récepteur : firmware v13 requis sur le boîtier selle", "rx err");
+    return;
+  }
   const parts = [];
   for (let i = 0; i < ruleConds.length; i++) {
     const c = ruleConds[i];
@@ -407,7 +617,8 @@ function ruleToText(payload) {
   for (let i = 0; i < p.length;) {
     const src = p[i], op = p[i + 1], val = parseFloat(p[i + 2]), ms = parseInt(p[i + 3], 10);
     if (!src || !op || isNaN(val) || isNaN(ms)) break;
-    out.push(`${src === "TILT" ? "Incl." : "Dist."} ${op === "GT" ? ">" : "<"} ${val}${ruleUnit(src)}${ms ? ` pdt ${ms} ms` : ""}`);
+    const label = (RULE_SOURCES.find(s => s[0] === src) || [src, src, src])[2];
+    out.push(`${label} ${op === "GT" ? ">" : "<"} ${val}${ruleUnit(src)}${ms ? ` pdt ${ms} ms` : ""}`);
     const cond = { src, op, val, ms, link: "END" };
     i += 4;
     if (i < p.length) {
@@ -423,8 +634,56 @@ function ruleToText(payload) {
 
 $("btnDisarm").onclick = () => send("ARM,DISARM");
 $("btnDfu").onclick = () => send("BOOT,DFU");
+
+/* L'initiator exécute les ordres relayés (tir, DFU responder) APRÈS la
+ * déconnexion BLE (le ranging UWB est en pause pendant la connexion).
+ * On déconnecte donc automatiquement dès que l'ACK est reçu. */
+async function sendThenDisconnect(cmd, nextMsg) {
+  await send(cmd);
+  await new Promise(r => setTimeout(r, 800)); // laisse l'ACK arriver
+  device?.gatt.disconnect();
+  if (nextMsg) log(nextMsg, "sys");
+}
+
+$("btnRespDfu").onclick = () => {
+  if (!confirm("Mettre à jour le boîtier de tir ?\n\nIl va passer en mode mise à jour (déconnexion automatique). Ensuite : choisir le .zip responder et cliquer « Mettre à jour ».")) return;
+  sendThenDisconnect("RESP,DFU",
+    "✔ Ordre envoyé — le boîtier de tir passe en mode mise à jour (ses LEDs s'éteignent).");
+  $("dfuStatus").textContent = "→ Choisissez le .zip responder puis « Mettre à jour » et sélectionnez « TIR_DFU » (fenêtre de 2 min).";
+  document.getElementById("dfuFile").scrollIntoView({ behavior: "smooth", block: "center" });
+};
+
+// --- Logique de chute de la veste (ordre relayé par le boîtier selle) ---
+// Une commande inconnue fait redémarrer un firmware plus ancien : v14 requise.
+function vestOrderAllowed() {
+  if (fwVersion >= 14) return true;
+  log("Logique de la veste : firmware v14 requis sur le boîtier selle", "rx err");
+  return false;
+}
+$("btnVestArm").onclick = () => {
+  if (!vestOrderAllowed()) return;
+  const roll = $("selVestRoll").value, forward = $("selVestForward").value;
+  if (!roll || !forward) {
+    log("Choisir l'axe du roulis et celui de la bascule avant", "rx err");
+    return;
+  }
+  if (!confirm("Armer la logique de chute n°1 sur la veste ?\n\nDéconnexion automatique, puis deux bips montants sur la veste. Elle peut ensuite tirer seule dès qu'une règle est remplie.")) return;
+  sendThenDisconnect(`VEST,ARM,1,${roll},${forward}`,
+    "✔ Ordre d'armement envoyé — deux bips montants sur la veste = armée.");
+};
+$("btnVestDisarm").onclick = () => {
+  if (!vestOrderAllowed()) return;
+  sendThenDisconnect("VEST,DISARM",
+    "✔ Ordre de désarmement envoyé — un bip long et grave sur la veste = désarmée.");
+};
+$("btnFireCountdown").onclick = () => {
+  if (confirm("Tir test avec compte à rebours : déconnexion automatique, puis le boîtier de tir bipe pendant 10 s et tire. Continuer ?"))
+    sendThenDisconnect("PYRO,FIRE",
+      "✔ Compte à rebours lancé — 10 s de bips sur le boîtier de tir, puis tir.");
+};
 $("btnFire").onclick = () => {
-  if (confirm("Tester la mise à feu maintenant ?")) send("PYRO,FIRE_NOW");
+  if (confirm("Tir test IMMÉDIAT (sans compte à rebours) : déconnexion automatique puis tir. Continuer ?"))
+    sendThenDisconnect("PYRO,FIRE_NOW", "✔ Tir immédiat déclenché.");
 };
 $("btnSend").onclick = () => {
   const cmd = $("cmdInput").value.trim();
@@ -519,12 +778,15 @@ const DFU_PACKET = "8ec90002-f315-4f60-9fb8-838830daea50";
 const DFU_PACKET_SIZE = 20;
 
 const dfu = { pkg: null };
+let dfuBusy = false; // un transfert est en cours
 
-function dfuStatus(text) { $("dfuStatus").textContent = text; }
+function dfuStatus(text) { $("dfuStatus").textContent = text; $("migDfuStatus").textContent = text; }
 function dfuProgress(pct) {
-  const el = $("dfuProgress");
-  el.style.display = pct == null ? "none" : "block";
-  if (pct != null) el.value = pct;
+  for (const id of ["dfuProgress", "migDfuProgress"]) {
+    const el = $(id);
+    el.style.display = pct == null ? "none" : "block";
+    if (pct != null) el.value = pct;
+  }
 }
 
 // CRC32 (polynôme standard, comme zlib/nrfutil)
@@ -581,6 +843,53 @@ async function unzip(buf) {
   return files;
 }
 
+// Champs d'un message protobuf : numéro de champ -> valeurs (nombre ou octets)
+function pbFields(buf) {
+  const out = {};
+  let i = 0;
+  const varint = () => {
+    let value = 0, scale = 1, b;
+    do {
+      if (i >= buf.length) throw new Error("init packet tronqué");
+      b = buf[i++];
+      value += (b & 0x7f) * scale;
+      scale *= 128;
+    } while (b & 0x80);
+    return value;
+  };
+  while (i < buf.length) {
+    const key = varint(), field = Math.floor(key / 8), wire = key % 8;
+    let value;
+    if (wire === 0) value = varint();
+    else if (wire === 2) {
+      const len = varint();
+      if (i + len > buf.length) throw new Error("init packet tronqué");
+      value = buf.subarray(i, i + len);
+      i += len;
+    }
+    else if (wire === 5) { i += 4; continue; }
+    else if (wire === 1) { i += 8; continue; }
+    else throw new Error("init packet illisible");
+    (out[field] = out[field] || []).push(value);
+  }
+  return out;
+}
+
+// Numéro de version du firmware annoncé par l'init packet (0 = illisible).
+// Packet { command = 1 | signed_command = 2 { command = 1 } }, Command { init = 2 },
+// InitCommand { fw_version = 1 }.
+function dfuPackageVersion(dat) {
+  try {
+    const packet = pbFields(dat);
+    const command = packet[2] ? pbFields(packet[2][0])[1] : packet[1];
+    const init = command && pbFields(command[0])[2];
+    const version = init && pbFields(init[0])[1];
+    return version && Number.isInteger(version[0]) ? version[0] : 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
 async function parseDfuPackage(file) {
   const files = await unzip(await file.arrayBuffer());
   if (!files["manifest.json"]) throw new Error("manifest.json absent du zip");
@@ -589,29 +898,56 @@ async function parseDfuPackage(file) {
   if (!app) throw new Error("Package sans image application");
   const dat = files[app.dat_file], bin = files[app.bin_file];
   if (!dat || !bin) throw new Error("Fichiers .dat/.bin absents du zip");
-  return { dat, bin };
+  return { dat, bin, version: dfuPackageVersion(dat) };
 }
 
-$("dfuFile").onchange = async () => {
-  const f = $("dfuFile").files[0];
+// Le fichier se choisit dans la carte de migration ou dans la carte de mise à jour :
+// c'est le dernier chargé qui est envoyé.
+async function loadDfuFile(f) {
   dfu.pkg = null;
-  if (!f) { $("btnDfuStart").disabled = true; return; }
-  try {
-    dfu.pkg = await parseDfuPackage(f);
-    dfuStatus(`Package OK — app ${(dfu.pkg.bin.length / 1024).toFixed(0)} Ko`);
-    $("btnDfuStart").disabled = false;
-  } catch (e) {
-    dfuStatus(`Package invalide: ${e.message}`);
-    $("btnDfuStart").disabled = true;
+  if (f) {
+    try {
+      dfu.pkg = await parseDfuPackage(f);
+      const v = dfu.pkg.version;
+      const what = v >= V3_MIN_FW ? `version 3, firmware ${v}` : v ? `firmware v${v}` : "version illisible";
+      dfuStatus(`Package OK — ${what}, ${(dfu.pkg.bin.length / 1024).toFixed(0)} Ko`);
+    } catch (e) {
+      dfuStatus(`Package invalide: ${e.message}`);
+    }
   }
-};
+  $("btnDfuStart").disabled = !dfu.pkg || dfuBusy;
+  renderMigration();
+}
+$("dfuFile").onchange = () => loadDfuFile($("dfuFile").files[0]);
+$("migFile").onchange = () => loadDfuFile($("migFile").files[0]);
 
-$("btnDfuStart").onclick = async () => {
-  if (!dfu.pkg) return;
+const SLAVE_FIRST_WARNING = "Ce fichier est un firmware version 3.\n\n"
+  + "Si le maître de cette paire n'est pas déjà en version 3, il ne pourra plus être mis à jour sans sonde "
+  + "une fois ce boîtier migré.\n\n"
+  + "La procédure « Migration vers la version 3 », en haut de la page, fait les étapes dans le bon ordre.\n\n"
+  + "Continuer quand même ?";
+
+/* Envoie le package chargé à un boîtier.
+ * viaConnected : le boîtier connecté redémarre en mode mise à jour, puis la page s'y reconnecte seule ;
+ * sinon, ou si cette reconnexion échoue, sélecteur des boîtiers en mode mise à jour.
+ * requireName : nom exigé pour le boîtier pris dans le sélecteur.
+ * Renvoie true quand le transfert est allé au bout. */
+async function runDfu({ viaConnected, requireName = null }) {
+  if (!dfu.pkg || dfuBusy) return false;
+  // Une version 3 envoyée à un slave avant son maître : demander confirmation.
+  const orderRisk = dfu.pkg.version >= V3_MIN_FW && !migMasterOk();
+  let warned = false;
+  if (viaConnected && orderRisk && fwVersion < V3_MIN_FW) {
+    if (!confirm(SLAVE_FIRST_WARNING)) return false;
+    warned = true;
+  }
+  dfuBusy = true;
   $("btnDfuStart").disabled = true;
+  renderMigration();
+  let done = false;
   try {
     let server = null;
-    if (rxChar && device) {
+    if (viaConnected && rxChar && device) {
       // Boîtier connecté : reboot en DFU puis reconnexion silencieuse
       // (le bootloader garde la même adresse BLE — pas de second appairage)
       const dev = device;
@@ -635,31 +971,180 @@ $("btnDfuStart").onclick = async () => {
     }
     if (!server) {
       // Boîtier déjà en DFU ou reconnexion impossible : sélecteur classique
-      dfuStatus("Choisir UWBR_DFU…");
+      dfuStatus(`Choisir ${requireName || "UWBR_DFU"}…`);
       const dev = await navigator.bluetooth.requestDevice({
         filters: [{ services: [DFU_SERVICE] }],
         optionalServices: [DFU_SERVICE],
       });
+      if (requireName && dev.name !== requireName) {
+        throw new Error(`boîtier choisi : « ${dev.name || "sans nom"} ». Il faut choisir « ${requireName} »`);
+      }
+      if (!requireName && orderRisk && !warned && dev.name !== MASTER_DFU_NAME && !confirm(SLAVE_FIRST_WARNING)) {
+        throw new Error("envoi annulé");
+      }
       server = await dev.gatt.connect();
     }
     await dfuUpload(dfu.pkg, server);
+    done = true;
   } catch (e) {
     dfuStatus(`Échec DFU: ${e.message}`);
     dfuProgress(null);
     log(`DFU: ${e.message}`, "rx err");
   } finally {
+    dfuBusy = false;
     $("btnDfuStart").disabled = !dfu.pkg;
+    renderMigration();
+  }
+  return done;
+}
+
+$("btnDfuStart").onclick = () => runDfu({ viaConnected: !!(rxChar && device) });
+
+// --- Migration vers la version 3 (sans UWB) ---
+// Ce que la page a constaté pour la paire en cours.
+const mig = { orderSent: false, masterUpdated: false, masterVerified: false, slaveUpdated: false, slaveVerified: false };
+
+const isV3Box = () => !!rxChar && fwVersion >= V3_MIN_FW;
+// Slave de la gamme UWB, reconnu à ses réponses
+const isUwbSlave = () => !!rxChar && boxRole === "INITIATOR" && fwVersion > 0 && fwVersion < V3_MIN_FW;
+const migFileOk = () => !!dfu.pkg && dfu.pkg.version >= V3_MIN_FW;
+const migMasterOk = () => mig.masterVerified || $("migChkMaster").checked;
+const migCanOrder = () => isUwbSlave() && fwVersion >= RELAY_MIN_FW && migFileOk()
+  && $("migChkCharge").checked && $("migChkPower").checked && !dfuBusy;
+const migCanMaster = () => migFileOk() && !rxChar && !dfuBusy;
+const migCanSlave = () => isUwbSlave() && migFileOk() && migMasterOk() && !dfuBusy;
+
+// Un boîtier connecté qui répond en version 3 est vérifié.
+function migNoteIdentity() {
+  if (isV3Box() && boxRole === "MAITRE") mig.masterVerified = true;
+  if (isV3Box() && boxRole === "SLAVE") mig.slaveVerified = true;
+  renderMigration();
+}
+
+function renderMigration() {
+  const connected = !!rxChar;
+  const fileOk = migFileOk();
+  const masterOk = migMasterOk();
+  const masterDone = mig.masterUpdated || masterOk;
+  // Un slave trop ancien ne bloque que tant qu'il doit encore transmettre l'ordre au maître.
+  const tooOld = !masterDone && isUwbSlave() && fwVersion < RELAY_MIN_FW;
+  const v3SlaveAlone = isV3Box() && boxRole === "SLAVE" && !masterOk;
+  const checked = $("migChkCharge").checked && $("migChkPower").checked;
+
+  const steps = [
+    { // 1. fichier
+      done: fileOk,
+      blocked: !!dfu.pkg && !fileOk,
+      text: fileOk ? `Fichier reconnu : firmware ${dfu.pkg.version}.`
+        : !dfu.pkg ? ""
+        : dfu.pkg.version ? `Ce fichier contient le firmware v${dfu.pkg.version} : ce n'est pas une version 3.`
+        : "Numéro de version illisible dans ce fichier : ce n'est pas un firmware version 3.",
+    },
+    { // 2. slave connecté
+      done: mig.orderSent || masterDone || (isUwbSlave() && !tooOld),
+      blocked: tooOld || v3SlaveAlone,
+      text: tooOld ? `Firmware v${fwVersion} : trop ancien pour transmettre l'ordre au maître. Mettre d'abord ce boîtier `
+          + `en v${RELAY_MIN_FW} ou plus avec la carte « Mise à jour firmware » plus bas, puis reprendre ici.`
+        : v3SlaveAlone ? "Ce slave est déjà en version 3. Si son maître ne l'est pas encore, il ne peut plus être mis à jour sans sonde."
+        : isUwbSlave() ? `Slave reconnu (firmware v${fwVersion}).`
+        : connected && !fwVersion ? "Lecture du boîtier…" : "",
+    },
+    { // 3. ordre au maître
+      done: mig.orderSent || masterDone,
+      blocked: false,
+      text: mig.orderSent && !masterDone ? "Ordre reçu par le slave. Passer à l'étape 4 dans les 2 minutes."
+        : masterDone || !isUwbSlave() || tooOld ? ""
+        : !fileOk ? "Charger d'abord le fichier (étape 1)."
+        : !checked ? "Cocher d'abord les deux vérifications en haut." : "",
+    },
+    { // 4. mise à jour du maître
+      done: masterDone,
+      blocked: false,
+      text: mig.masterUpdated && !masterOk ? "Transfert terminé. Le maître redémarre." : "",
+    },
+    { // 5. maître vérifié
+      done: masterOk,
+      blocked: false,
+      text: mig.masterVerified ? "Maître reconnu en version 3." : "",
+    },
+    { // 6. mise à jour du slave
+      done: mig.slaveUpdated || mig.slaveVerified,
+      blocked: false,
+      text: mig.slaveUpdated && !mig.slaveVerified ? "Transfert terminé. Le slave redémarre."
+        : mig.slaveVerified ? ""
+        : isV3Box() && boxRole === "MAITRE" ? "Boîtier connecté : le maître. Le déconnecter, puis connecter le slave."
+        : isUwbSlave() && fileOk && mig.masterUpdated && !masterOk ? "Vérifier d'abord le maître (étape 5)." : "",
+    },
+    { // 7. slave vérifié
+      done: mig.slaveVerified,
+      blocked: false,
+      text: mig.slaveVerified ? "Slave reconnu en version 3." : "",
+    },
+  ];
+
+  let current = true; // la première étape non faite est l'étape en cours
+  steps.forEach((s, i) => {
+    $(`migStep${i + 1}`).className = s.blocked ? "blocked" : s.done ? "done" : current ? "now" : "todo";
+    $(`migState${i + 1}`).textContent = s.text;
+    if (!s.done) current = false;
+  });
+
+  $("btnMigOrder").disabled = !migCanOrder();
+  $("btnMigMaster").disabled = !migCanMaster();
+  $("btnMigSlave").disabled = !migCanSlave();
+  $("migDone").style.display = masterOk && mig.slaveVerified ? "block" : "none";
+}
+
+$("btnMigOrder").onclick = () => {
+  if (!migCanOrder()) return;
+  sendThenDisconnect("RESP,DFU",
+    "✔ Ordre envoyé — le maître passe en mode mise à jour (ses voyants s'éteignent).");
+};
+$("btnMigMaster").onclick = async () => {
+  // Jamais par le boîtier connecté : ce serait le slave.
+  if (!migCanMaster()) return;
+  if (await runDfu({ viaConnected: false, requireName: MASTER_DFU_NAME })) {
+    mig.masterUpdated = true;
+    renderMigration();
   }
 };
+$("btnMigSlave").onclick = async () => {
+  if (!migCanSlave()) return;
+  if (await runDfu({ viaConnected: true })) {
+    mig.slaveUpdated = true;
+    renderMigration();
+  }
+};
+$("btnMigReset").onclick = () => {
+  Object.keys(mig).forEach(k => { mig[k] = false; });
+  ["migChkCharge", "migChkPower", "migChkMaster"].forEach(id => { $(id).checked = false; });
+  device?.gatt.disconnect();
+  renderMigration();
+};
+["migChkCharge", "migChkPower", "migChkMaster"].forEach(id => { $(id).onchange = renderMigration; });
+renderMigration();
 
 async function dfuUpload(pkg, server) {
   const service = await server.getPrimaryService(DFU_SERVICE);
   const ctrl = await service.getCharacteristic(DFU_CTRL);
   const packet = await service.getCharacteristic(DFU_PACKET);
 
+  /* Web Bluetooth n'autorise qu'une opération GATT à la fois ; sur certains
+   * OS un write « sans réponse » encore en vol fait échouer l'op suivante
+   * avec « GATT operation already in progress ». On réessaie. */
+  async function gattOp(fn, tries = 8) {
+    for (let i = 0; ; i++) {
+      try { return await fn(); }
+      catch (e) {
+        if (i >= tries - 1 || !/already in progress|in progress|busy/i.test(e.message)) throw e;
+        await new Promise(r => setTimeout(r, 50 * (i + 1)));
+      }
+    }
+  }
+
   let pendingResolve = null;
   const responses = [];
-  await ctrl.startNotifications();
+  await gattOp(() => ctrl.startNotifications());
   ctrl.addEventListener("characteristicvaluechanged", ev => {
     const v = new Uint8Array(ev.target.value.buffer);
     if (pendingResolve) { const r = pendingResolve; pendingResolve = null; r(v); }
@@ -677,7 +1162,7 @@ async function dfuUpload(pkg, server) {
       };
       if (responses.length) settle(responses.shift());
       else pendingResolve = settle;
-      ctrl.writeValue(new Uint8Array([opcode, ...payload])).catch(reject);
+      gattOp(() => ctrl.writeValue(new Uint8Array([opcode, ...payload]))).catch(reject);
     });
   }
 
@@ -686,7 +1171,8 @@ async function dfuUpload(pkg, server) {
 
   async function writeData(data, onChunk) {
     for (let i = 0; i < data.length; i += DFU_PACKET_SIZE) {
-      await packet.writeValueWithoutResponse(data.subarray(i, i + DFU_PACKET_SIZE));
+      const part = data.subarray(i, i + DFU_PACKET_SIZE);
+      await gattOp(() => packet.writeValueWithoutResponse(part));
       // pacing: macOS/CoreBluetooth perd des paquets WWR envoyés trop vite
       await new Promise(r => setTimeout(r, 5));
       if (onChunk && (i / DFU_PACKET_SIZE) % 16 === 0) onChunk(i);

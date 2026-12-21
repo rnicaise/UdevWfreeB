@@ -16,6 +16,7 @@
 
 #include "../common/ranging.h"
 #include "../common/uwb_profiles.h"
+#include "../common/fall_detect.h"
 #include "../accel/accel.h"
 #include "../board/pyro_buzzer.h"
 #include "../uart/uart_log.h"
@@ -35,6 +36,11 @@
 
 #define POLL_MSG_FIRE_COUNTDOWN   1u
 #define POLL_MSG_FIRE_IMMEDIATE   2u
+#define POLL_MSG_FIRE_DFU_REBOOT  3u
+/* Orders for the vest's own trigger logic, relayed like the fire codes. */
+#define POLL_MSG_FIRE_VEST_DISARM 4u
+#define POLL_MSG_FIRE_VEST_ARM    0x40u /* 0x40..0x7F: | left axis << 3 | up axis (FALL_AXIS_*) */
+#define POLL_MSG_FIRE_VEST_ARM_MASK 0xC0u
 #define BOOTLOADER_DFU_START      0xB1u
 
 #define RESP_MSG_CTRL_OPT_IDX         11
@@ -58,6 +64,16 @@
 
 #define RESP_FLAG_SWITCH_PENDING 0x01u
 #define RESP_FLAG_ACQ_PENDING    0x02u
+
+#ifdef UWB_BLE_DFU_APP_LAYOUT
+/* The SDK linker template asserts on SoftDevice observer section placement;
+ * with every sdh section empty the location counter collapses to 1 and the
+ * unsigned assert underflows when FLASH starts at 0x1C000. Anchor one dummy
+ * entry so the sections stay placed in FLASH. The app never iterates these
+ * sections (no nrf_sdh in this build). */
+__attribute__((section(".sdh_soc_observers"), used))
+static const uint32_t ble_dfu_layout_sdh_anchor = 0;
+#endif
 
 static uint8_t rx_poll_msg[] = {
     0x41, 0x88,
@@ -152,6 +168,8 @@ static uint8_t load_connected = 0;
 
 static const uwb_runtime_profile_t *active_profile = NULL;
 
+#define RTC2_COUNTER_MASK    0x00FFFFFFu /* RTC2 COUNTER: 24-bit @ 32768 Hz */
+
 #if defined(UWB_ACCEL_TARGET_GENA)
 #define PYRO_TRIGGER_PIN NRF_GPIO_PIN_MAP(1, 9)
 #define PYRO_LED_PIN_0 NRF_GPIO_PIN_MAP(0, 14)
@@ -160,7 +178,6 @@ static const uwb_runtime_profile_t *active_profile = NULL;
 #define PYRO_LED_PIN_3 NRF_GPIO_PIN_MAP(0, 4)
 #define PYRO_COUNTDOWN_TICKS (32768u * 10u)
 #define PYRO_FIRE_TICKS      (32768u * 2u)
-#define RTC2_COUNTER_MASK    0x00FFFFFFu
 
 typedef enum {
     PYRO_STATE_IDLE = 0,
@@ -256,6 +273,65 @@ static void load_sense_update(void)
         load_p0_28_mv = mv;
         load_connected = (mv >= LOAD_SENSE_THRESHOLD_MV) ? 1u : 0u;
     }
+}
+
+#define IMU_RETRY_TICKS 32768u /* a dead IMU is re-initialised once per second */
+
+static uint32_t imu_retry_tick = 0u;
+
+#if defined(UWB_ACCEL_TARGET_GENA)
+/* The fall rules time windows down to 5 ms: the 50 Hz default cannot show them. */
+#define IMU_FALL_RATE_HZ 400u
+static bool imu_fall_rate_ok = false;
+#endif
+
+static void imu_start(void)
+{
+    accel_ok = accel_init();
+#if defined(UWB_ACCEL_TARGET_GENA)
+    imu_fall_rate_ok = accel_ok && accel_set_output_rate_hz(IMU_FALL_RATE_HZ);
+#endif
+}
+
+/* Read the accelerometer and the gyroscope. Returns true when both are
+ * fresh. After a failed read the IMU is re-initialised, at most once per
+ * second, instead of staying down until the next reboot. */
+static bool imu_sample(void)
+{
+    if (!accel_ok)
+    {
+        uint32_t now = NRF_RTC2->COUNTER;
+
+        if (((now - imu_retry_tick) & RTC2_COUNTER_MASK) < IMU_RETRY_TICKS)
+        {
+            return false;
+        }
+        imu_retry_tick = now;
+        imu_start();
+        if (!accel_ok)
+        {
+            return false;
+        }
+        uart_log_write("ACCEL RECOVERED");
+    }
+
+    if (!accel_read(&accel_local))
+    {
+        accel_ok = false;
+        imu_retry_tick = NRF_RTC2->COUNTER;
+        gyro_local.x = 0;
+        gyro_local.y = 0;
+        gyro_local.z = 0;
+        return false;
+    }
+    if (!accel_read_gyro(&gyro_local))
+    {
+        gyro_local.x = 0;
+        gyro_local.y = 0;
+        gyro_local.z = 0;
+        return false;
+    }
+    return true;
 }
 
 #if defined(UWB_ACCEL_TARGET_GENA)
@@ -435,6 +511,126 @@ static void pyro_trigger_process(void)
         }
     }
 }
+
+/* --- Vest trigger logic n°1 (fall rules on the local IMU) ---------------
+ * Armed and disarmed by orders relayed in the Poll fire byte. The state is
+ * kept in RAM only: the vest always starts disarmed. While armed, the IMU
+ * is sampled after every Response and, when no Poll comes in, on a timer,
+ * so the logic keeps running without the UWB link. */
+#define VEST_IMU_IDLE_TICKS     66u    /* 2 ms. A full-rate ranging cycle is shorter than the
+                                        * Response-to-timer delay (~3 ms after a Poll), so the
+                                        * timer never competes with incoming Polls at full rate */
+#define VEST_DT_MAX_TICKS       3276u  /* 100 ms: far beyond the fall logic gap limit */
+#define VEST_ORDER_REPEAT_TICKS 65536u /* 2 s: the relay window repeats each order */
+
+static bool vest_logic_armed = false;
+static uint32_t vest_imu_last_tick = 0u;
+static bool vest_order_seen = false;
+static uint8_t vest_last_order = 0u;
+static uint32_t vest_last_order_tick = 0u;
+
+/* Take one IMU sample; when the logic is armed, feed it and fire on a rule. */
+static void vest_imu_step(void)
+{
+    static const char *const rule_events[] = {
+        "EVENT,VEST_RULE,1", "EVENT,VEST_RULE,2", "EVENT,VEST_RULE,3"
+    };
+    uint32_t now = NRF_RTC2->COUNTER;
+    uint32_t dt_ticks = (now - vest_imu_last_tick) & RTC2_COUNTER_MASK;
+    bool fresh = imu_sample();
+
+    vest_imu_last_tick = now;
+    if (!vest_logic_armed)
+    {
+        return;
+    }
+    if (!fresh)
+    {
+        fall_detect_invalidate();
+        return;
+    }
+
+    {
+        const int16_t accel_mg[3] = { accel_local.x, accel_local.y, accel_local.z };
+        const int32_t gyro_mdps[3] = {
+            accel_gyro_raw_to_mdps(gyro_local.x),
+            accel_gyro_raw_to_mdps(gyro_local.y),
+            accel_gyro_raw_to_mdps(gyro_local.z)
+        };
+        uint8_t rule;
+
+        if (dt_ticks > VEST_DT_MAX_TICKS)
+        {
+            dt_ticks = VEST_DT_MAX_TICKS;
+        }
+        /* 1 tick = 1e6 / 32768 us = 15625 / 512 us. */
+        rule = fall_detect_step((dt_ticks * 15625u) / 512u, accel_mg, gyro_mdps);
+        if (rule != FALL_RULE_NONE)
+        {
+            /* One shot: the logic must be armed again after a firing. */
+            vest_logic_armed = false;
+            pyro_fire_now(rule_events[rule - 1u]);
+        }
+    }
+}
+
+/* Called while waiting for a Poll: keeps the logic sampling when the saddle
+ * box is silent, slow or out of range. */
+static void vest_imu_service(void)
+{
+    if (vest_logic_armed &&
+        (((NRF_RTC2->COUNTER - vest_imu_last_tick) & RTC2_COUNTER_MASK) >= VEST_IMU_IDLE_TICKS))
+    {
+        vest_imu_step();
+    }
+}
+
+/* Handle an arm / disarm order. Audible answer on the vest: two rising
+ * tones = armed, one long low tone = disarmed, three low tones = refused
+ * (IMU unusable or impossible mounting). */
+static void vest_logic_order(uint8_t code)
+{
+    uint32_t now = NRF_RTC2->COUNTER;
+
+    if (vest_order_seen && (code == vest_last_order) &&
+        (((now - vest_last_order_tick) & RTC2_COUNTER_MASK) < VEST_ORDER_REPEAT_TICKS))
+    {
+        return;
+    }
+    if ((pyro_state != PYRO_STATE_IDLE) || pyro_fire_requested)
+    {
+        return;
+    }
+
+    if (code == POLL_MSG_FIRE_VEST_DISARM)
+    {
+        vest_logic_armed = false;
+        uart_log_write("ACK,VEST_DISARMED");
+        pyro_buzzer_tone(440u, 250u);
+    }
+    else if (!imu_sample() || !imu_fall_rate_ok ||
+             !fall_detect_reset((uint8_t)((code >> 3) & 0x7u), (uint8_t)(code & 0x7u)))
+    {
+        vest_logic_armed = false;
+        uart_log_write("ERR,VEST_ARM_REFUSED");
+        for (uint32_t i = 0u; i < 3u; i++)
+        {
+            pyro_buzzer_tone(330u, 120u);
+            nrf_delay_ms(80u);
+        }
+    }
+    else
+    {
+        vest_logic_armed = true;
+        uart_log_write("ACK,VEST_ARMED");
+        pyro_buzzer_tone(880u, 80u);
+        pyro_buzzer_tone(1320u, 120u);
+    }
+
+    vest_order_seen = true;
+    vest_last_order = code;
+    vest_last_order_tick = NRF_RTC2->COUNTER;
+}
 #endif
 
 static bool is_supported_profile_opt(uint8_t opt)
@@ -590,7 +786,7 @@ int ss_twr_responder_custom(void)
     dwt_setlnapamode(DWT_LNA_ENABLE | DWT_PA_ENABLE);
     dwt_setleds(DWT_LEDS_ENABLE | DWT_LEDS_INIT_BLINK);
 
-    accel_ok = accel_init();
+    imu_start();
     if (accel_ok) {
         test_run_info((unsigned char *)accel_backend_name());
         if (accel_backend_is_bmi323())
@@ -629,6 +825,7 @@ int ss_twr_responder_custom(void)
             process_app_commands();
 #if defined(UWB_ACCEL_TARGET_GENA)
             pyro_trigger_process();
+            vest_imu_service();
 #endif
             status_reg = dwt_readsysstatuslo();
         } while ((status_reg & (DWT_INT_RXFCG_BIT_MASK | SYS_STATUS_ALL_RX_TO | SYS_STATUS_ALL_RX_ERR)) == 0u);
@@ -699,7 +896,24 @@ int ss_twr_responder_custom(void)
 #if defined(UWB_ACCEL_TARGET_GENA)
                 if ((frame_len > POLL_MSG_FIRE_IDX) && (rx_buffer[POLL_MSG_FIRE_IDX] != 0u))
                 {
-                    if ((pyro_state == PYRO_STATE_IDLE) && !pyro_fire_requested)
+                    uint8_t fire_code = rx_buffer[POLL_MSG_FIRE_IDX];
+
+                    if (fire_code == POLL_MSG_FIRE_DFU_REBOOT)
+                    {
+                        /* Initiator-relayed OTA request: reboot into the BLE
+                         * Secure DFU bootloader (advertises UWBR_DFU). On a
+                         * standalone build (no bootloader) this just reboots. */
+                        uart_log_write("ACK,BOOT_DFU_REMOTE");
+                        uart_log_flush();
+                        NRF_POWER->GPREGRET = (uint32_t)BOOTLOADER_DFU_START;
+                        NVIC_SystemReset();
+                    }
+                    else if ((fire_code == POLL_MSG_FIRE_VEST_DISARM) ||
+                             ((fire_code & POLL_MSG_FIRE_VEST_ARM_MASK) == POLL_MSG_FIRE_VEST_ARM))
+                    {
+                        vest_logic_order(fire_code);
+                    }
+                    else if ((pyro_state == PYRO_STATE_IDLE) && !pyro_fire_requested)
                     {
                         if (rx_buffer[POLL_MSG_FIRE_IDX] == POLL_MSG_FIRE_IMMEDIATE)
                         {
@@ -804,19 +1018,11 @@ int ss_twr_responder_custom(void)
                 frame_seq_nb++;
                 load_sense_update();
 
-                if (accel_ok && !accel_read(&accel_local))
-                {
-                    accel_ok = false;
-                    gyro_local.x = 0;
-                    gyro_local.y = 0;
-                    gyro_local.z = 0;
-                }
-                else if (accel_ok && !accel_read_gyro(&gyro_local))
-                {
-                    gyro_local.x = 0;
-                    gyro_local.y = 0;
-                    gyro_local.z = 0;
-                }
+#if defined(UWB_ACCEL_TARGET_GENA)
+                vest_imu_step();
+#else
+                (void)imu_sample();
+#endif
 
                 if (switch_after_final)
                 {

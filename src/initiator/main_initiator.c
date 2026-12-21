@@ -67,6 +67,10 @@
 #define POLL_MSG_FIRE_NONE        0u
 #define POLL_MSG_FIRE_COUNTDOWN   1u
 #define POLL_MSG_FIRE_IMMEDIATE   2u
+#define POLL_MSG_FIRE_DFU_REBOOT  3u
+/* Orders for the vest's own trigger logic, relayed like the fire codes. */
+#define POLL_MSG_FIRE_VEST_DISARM 4u
+#define POLL_MSG_FIRE_VEST_ARM    0x40u /* | left axis << 3 | up axis; axis 0..5 = +X -X +Y -Y +Z -Z */
 #define BOOTLOADER_DFU_START      0xB1u
 #define BLE_GATT_BOOT_RUN_ARMED   0xA6u
 #define BLE_ADV_PERIOD_MS         100u
@@ -193,6 +197,14 @@ static char cmd_buf[256];
 static uwb_arm_rule_t safety_rule;
 static bool safety_cond_tracking[UWB_ARM_RULE_MAX_CONDS];
 static uint32_t safety_cond_since_ms[UWB_ARM_RULE_MAX_CONDS];
+/* Relative-tilt references: unit gravity vector of each module, captured at
+ * its first valid accel sample after the rule is applied (arming or boot
+ * restore). */
+#define SAFETY_DEV_INITIATOR 0u /* vest module (local accelerometer) */
+#define SAFETY_DEV_RESPONDER 1u /* firing box (accel carried by the Response frame) */
+#define SAFETY_DEV_COUNT     2u
+static float safety_tilt_ref[SAFETY_DEV_COUNT][3];
+static bool safety_tilt_ref_valid[SAFETY_DEV_COUNT];
 
 static void app_log_write(const char *line);
 
@@ -210,6 +222,7 @@ static void safety_disarm(void)
 {
     memset(&safety_rule, 0, sizeof(safety_rule));
     memset(safety_cond_tracking, 0, sizeof(safety_cond_tracking));
+    memset(safety_tilt_ref_valid, 0, sizeof(safety_tilt_ref_valid));
 }
 
 static void safety_apply_rule(const uwb_arm_rule_t *rule)
@@ -235,6 +248,39 @@ static bool safety_tilt_millideg(const accel_data_t *sample, int32_t *out_millid
     if (c < -1.0f) c = -1.0f;
     *out_millideg = (int32_t)(acosf(c) * (180000.0f / 3.14159265f));
     return true;
+}
+
+/* Tilt relative to the arming orientation: angle between the current accel
+ * vector of a module and its reference captured when the rule was applied. */
+static bool safety_tilt_rel_millideg(uint32_t dev, const accel_data_t *sample, int32_t *out_millideg)
+{
+    float norm;
+    float c;
+
+    if (!safety_tilt_ref_valid[dev] || !safety_accel_is_usable(sample))
+    {
+        return false;
+    }
+    norm = sqrtf((float)safety_accel_norm_sq(sample->x, sample->y, sample->z));
+    c = (((float)sample->x * safety_tilt_ref[dev][0]) +
+         ((float)sample->y * safety_tilt_ref[dev][1]) +
+         ((float)sample->z * safety_tilt_ref[dev][2])) / norm;
+    if (c > 1.0f)  c = 1.0f;
+    if (c < -1.0f) c = -1.0f;
+    *out_millideg = (int32_t)(acosf(c) * (180000.0f / 3.14159265f));
+    return true;
+}
+
+static bool safety_rule_uses_source(uint8_t source)
+{
+    for (uint32_t i = 0u; i < safety_rule.count; i++)
+    {
+        if (safety_rule.conds[i].source == source)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 #ifdef UWB_BLE_GATT_ENABLED
@@ -266,16 +312,23 @@ static void safety_request_fire_now(const char *event)
  * A condition is satisfied once its predicate has held continuously for
  * hold_ms; an AND group fires when all its conditions are satisfied at the
  * same instant.
- * TILT is the RESPONDER's tilt (the pyro box): its accel arrives in the
- * Response frame. On RX timeout resp_accel is zeros -> tilt invalid ->
- * holds reset, same contract as an invalid distance. */
+ * Each tilt condition names its module: TILT/TILTREL use the INITIATOR's
+ * local accelerometer (the vest), RTILT/RTILTREL use the RESPONDER's
+ * accelerometer (the firing box) as carried by the Response frame of this
+ * cycle. An unusable sample (init failure, zero sample, or no Response this
+ * cycle for the responder) makes that tilt invalid -> holds reset, same
+ * contract as an invalid distance. */
 static void safety_service_triggers(uint32_t ms, bool distance_valid, float distance_m,
-                                    const int16_t resp_accel[3])
+                                    const int16_t init_accel[3], const int16_t resp_accel[3])
 {
+    static const uint8_t rel_source[SAFETY_DEV_COUNT] = { UWB_ARM_SRC_TILTREL, UWB_ARM_SRC_RTILTREL };
+    const int16_t *accel[SAFETY_DEV_COUNT] = { init_accel, resp_accel };
     bool satisfied[UWB_ARM_RULE_MAX_CONDS];
     int32_t dist_mm = 0;
-    int32_t tilt_md = 0;
-    bool tilt_valid;
+    int32_t tilt_md[SAFETY_DEV_COUNT] = { 0, 0 };
+    int32_t tiltrel_md[SAFETY_DEV_COUNT] = { 0, 0 };
+    bool tilt_valid[SAFETY_DEV_COUNT];
+    bool tiltrel_valid[SAFETY_DEV_COUNT];
     bool group_ok;
 
     if (safety_rule.count == 0u)
@@ -287,19 +340,61 @@ static void safety_service_triggers(uint32_t ms, bool distance_valid, float dist
     {
         dist_mm = (int32_t)(distance_m * 1000.0f);
     }
+    for (uint32_t dev = 0u; dev < SAFETY_DEV_COUNT; dev++)
     {
-        accel_data_t resp_sample = { resp_accel[0], resp_accel[1], resp_accel[2] };
-        tilt_valid = safety_tilt_millideg(&resp_sample, &tilt_md);
+        accel_data_t sample = { accel[dev][0], accel[dev][1], accel[dev][2] };
+        tilt_valid[dev] = safety_tilt_millideg(&sample, &tilt_md[dev]);
+        /* Capture the relative-tilt reference on the first valid sample. */
+        if (!safety_tilt_ref_valid[dev] && safety_rule_uses_source(rel_source[dev]) &&
+            safety_accel_is_usable(&sample))
+        {
+            float norm = sqrtf((float)safety_accel_norm_sq(sample.x, sample.y, sample.z));
+            safety_tilt_ref[dev][0] = (float)sample.x / norm;
+            safety_tilt_ref[dev][1] = (float)sample.y / norm;
+            safety_tilt_ref[dev][2] = (float)sample.z / norm;
+            safety_tilt_ref_valid[dev] = true;
+        }
+        tiltrel_valid[dev] = safety_tilt_rel_millideg(dev, &sample, &tiltrel_md[dev]);
     }
 
     for (uint32_t i = 0u; i < safety_rule.count; i++)
     {
         const uwb_arm_cond_t *c = &safety_rule.conds[i];
-        bool measure_valid = (c->source == UWB_ARM_SRC_DIST) ? distance_valid : tilt_valid;
-        int32_t measure = (c->source == UWB_ARM_SRC_DIST) ? dist_mm : tilt_md;
-        bool instant = measure_valid &&
-                       ((c->op == UWB_ARM_OP_GT) ? (measure > c->threshold_milli)
-                                                 : (measure < c->threshold_milli));
+        bool measure_valid;
+        int32_t measure;
+        bool instant;
+
+        switch (c->source)
+        {
+        case UWB_ARM_SRC_DIST:
+            measure_valid = distance_valid;
+            measure = dist_mm;
+            break;
+        case UWB_ARM_SRC_TILT:
+            measure_valid = tilt_valid[SAFETY_DEV_INITIATOR];
+            measure = tilt_md[SAFETY_DEV_INITIATOR];
+            break;
+        case UWB_ARM_SRC_TILTREL:
+            measure_valid = tiltrel_valid[SAFETY_DEV_INITIATOR];
+            measure = tiltrel_md[SAFETY_DEV_INITIATOR];
+            break;
+        case UWB_ARM_SRC_RTILT:
+            measure_valid = tilt_valid[SAFETY_DEV_RESPONDER];
+            measure = tilt_md[SAFETY_DEV_RESPONDER];
+            break;
+        case UWB_ARM_SRC_RTILTREL:
+            measure_valid = tiltrel_valid[SAFETY_DEV_RESPONDER];
+            measure = tiltrel_md[SAFETY_DEV_RESPONDER];
+            break;
+        default:
+            /* Unknown source: never satisfied. */
+            measure_valid = false;
+            measure = 0;
+            break;
+        }
+        instant = measure_valid &&
+                  ((c->op == UWB_ARM_OP_GT) ? (measure > c->threshold_milli)
+                                            : (measure < c->threshold_milli));
         if (instant)
         {
             if (!safety_cond_tracking[i])
@@ -334,6 +429,18 @@ static void safety_service_triggers(uint32_t ms, bool distance_valid, float dist
     }
 }
 
+/* Protocol token of a tilt source (DIST is formatted separately). */
+static const char *safety_tilt_source_token(uint8_t source)
+{
+    switch (source)
+    {
+    case UWB_ARM_SRC_TILTREL:  return "TILTREL";
+    case UWB_ARM_SRC_RTILT:    return "RTILT";
+    case UWB_ARM_SRC_RTILTREL: return "RTILTREL";
+    default:                   return "TILT";
+    }
+}
+
 /* Serialize the active rule: DIST,GT,2.00,500,AND,TILT,GT,50.0,200,... */
 static void safety_rule_format(char *buf, size_t len, const uwb_arm_rule_t *rule)
 {
@@ -354,8 +461,9 @@ static void safety_rule_format(char *buf, size_t len, const uwb_arm_rule_t *rule
         }
         else
         {
-            written = snprintf(buf + pos, len - pos, "%sTILT,%s,%ld.%01ld,%lu",
+            written = snprintf(buf + pos, len - pos, "%s%s,%s,%ld.%01ld,%lu",
                                (i > 0u) ? ((rule->conds[i - 1u].link == UWB_ARM_LINK_AND) ? ",AND," : ",OR,") : "",
+                               safety_tilt_source_token(c->source),
                                (c->op == UWB_ARM_OP_GT) ? "GT" : "LT",
                                (long)(c->threshold_milli / 1000),
                                (long)((c->threshold_milli % 1000) / 100),
@@ -437,7 +545,7 @@ static bool safety_parse_milli(const char *text, int32_t *out_milli)
 /* Parse "DIST,GT,2.00,500[,AND,TILT,GT,50,200]..." into a rule. */
 static bool safety_rule_parse(const char *text, uwb_arm_rule_t *rule)
 {
-    char tmp[224];
+    char tmp[256];
     char *cursor = tmp;
     char *tok;
 
@@ -467,6 +575,18 @@ static bool safety_rule_parse(const char *text, uwb_arm_rule_t *rule)
         if ((strcmp(tok, "DIST") == 0) || (strcmp(tok, "DISTANCE") == 0))
         {
             c->source = UWB_ARM_SRC_DIST;
+        }
+        else if (strcmp(tok, "TILTREL") == 0)
+        {
+            c->source = UWB_ARM_SRC_TILTREL;
+        }
+        else if (strcmp(tok, "RTILT") == 0)
+        {
+            c->source = UWB_ARM_SRC_RTILT;
+        }
+        else if (strcmp(tok, "RTILTREL") == 0)
+        {
+            c->source = UWB_ARM_SRC_RTILTREL;
         }
         else if ((strcmp(tok, "TILT") == 0) || (strcmp(tok, "INCLINATION") == 0))
         {
@@ -538,8 +658,13 @@ static bool ble_gatt_admin_shutdown_pending = false;
 static uint32_t ble_gatt_admin_shutdown_ms = 0u;
 static bool ble_gatt_shutdown_after_settings_write = false;
 static bool ble_gatt_pending_write_is_name = false;
+static bool ble_gatt_pending_write_is_cadence = false;
 static bool ble_gatt_shutdown_run_armed_after_reset = false;
 static bool ble_gatt_admin_enabled = false;
+/* Reduced-cadence mode: target period between the starts of two ranging
+ * cycles (0 = cycles back to back, full rate). Loaded from the persistent
+ * settings at boot. */
+static uint32_t ranging_period_ms = 0u;
 
 static uint32_t rtc2_ms(void)
 {
@@ -579,6 +704,15 @@ static void ble_gatt_schedule_admin_shutdown(void)
 static bool ble_gatt_service_admin_shutdown(uint32_t now_ms)
 {
     if (!ble_gatt_admin_shutdown_pending)
+    {
+        return false;
+    }
+
+    /* A pending fire window (PYRO,FIRE / PYRO,FIRE_NOW) must be transmitted
+     * over UWB before the admin reset wipes it from RAM. Ranging is paused
+     * while a client is connected, so let the loop run: the 200 fire polls
+     * go out right after disconnect, then the reset proceeds. */
+    if (fire_request_frames_remaining > 0u)
     {
         return false;
     }
@@ -633,6 +767,7 @@ static bool ble_gatt_start_rule_write(const uwb_arm_rule_t *rule)
     }
 
     ble_gatt_pending_write_is_name = false;
+    ble_gatt_pending_write_is_cadence = false;
     ble_gatt_shutdown_after_settings_write = true;
     app_log_write("ACK,ARM_SETTINGS_WRITE_STARTED");
     return false;
@@ -659,8 +794,30 @@ static bool ble_gatt_start_name_write(const char *name)
     }
 
     ble_gatt_pending_write_is_name = true;
+    ble_gatt_pending_write_is_cadence = false;
     ble_gatt_shutdown_after_settings_write = true;
     app_log_write("ACK,NAME_SETTINGS_WRITE_STARTED");
+    return false;
+}
+
+static bool ble_gatt_start_cadence_write(uint32_t period_ms)
+{
+    if (uwb_event_log_busy())
+    {
+        app_log_write("ERR,LOG_BUSY");
+        return true;
+    }
+
+    if (!uwb_persistent_settings_write_ranging_period(period_ms))
+    {
+        app_log_write("ERR,ARM_SETTINGS_BUSY");
+        return true;
+    }
+
+    ble_gatt_pending_write_is_name = false;
+    ble_gatt_pending_write_is_cadence = true;
+    ble_gatt_shutdown_after_settings_write = true;
+    app_log_write("ACK,CADENCE_SETTINGS_WRITE_STARTED");
     return false;
 }
 
@@ -670,10 +827,18 @@ static void ble_gatt_service_settings_write(void)
     {
         uwb_persistent_settings_t settings = uwb_persistent_settings_get();
         safety_apply_rule(&settings.rule);
+        ranging_period_ms = settings.ranging_period_ms;
         if (ble_gatt_pending_write_is_name)
         {
             ble_gatt_pending_write_is_name = false;
             snprintf(output_buf, sizeof(output_buf), "ACK,NAME,%s,SAVED", settings.name);
+            app_log_write(output_buf);
+        }
+        else if (ble_gatt_pending_write_is_cadence)
+        {
+            ble_gatt_pending_write_is_cadence = false;
+            snprintf(output_buf, sizeof(output_buf), "ACK,CADENCE,%lu,SAVED",
+                     (unsigned long)settings.ranging_period_ms);
             app_log_write(output_buf);
         }
         else
@@ -1174,6 +1339,21 @@ static void process_app_commands(void)
 #endif
 }
 
+/* Signed sensor axis "+X" .. "-Z" to its relay code 0..5 (+X -X +Y -Y +Z -Z),
+ * -1 when the text does not start with one. */
+static int vest_axis_code(const char *text)
+{
+    if ((text[0] != '+') && (text[0] != '-'))
+    {
+        return -1;
+    }
+    if ((text[1] < 'X') || (text[1] > 'Z'))
+    {
+        return -1;
+    }
+    return ((text[1] - 'X') * 2) + ((text[0] == '-') ? 1 : 0);
+}
+
 static bool handle_app_command(const char *cmd)
 {
     if (strcmp(cmd, "BOOT,DFU") == 0)
@@ -1253,6 +1433,38 @@ static bool handle_app_command(const char *cmd)
 #endif
     }
 
+    if (strcmp(cmd, "CFG,GET_CADENCE") == 0)
+    {
+#ifdef UWB_BLE_GATT_ENABLED
+        uwb_persistent_settings_t settings = uwb_persistent_settings_get();
+        snprintf(output_buf, sizeof(output_buf), "CADENCE,%lu",
+                 (unsigned long)settings.ranging_period_ms);
+        app_log_write(output_buf);
+#else
+        app_log_write("CADENCE,0");
+#endif
+        return false;
+    }
+
+    /* CFG,CADENCE,<period_ms>: 0 = full rate, else period between cycles. */
+    if (strncmp(cmd, "CFG,CADENCE,", 12) == 0)
+    {
+#ifdef UWB_BLE_GATT_ENABLED
+        const char *arg = cmd + 12;
+        char *end = NULL;
+        unsigned long period_ms = strtoul(arg, &end, 10);
+        if ((end == arg) || (*end != '\0') || (period_ms > UWB_SETTINGS_RANGING_PERIOD_MAX_MS))
+        {
+            app_log_write("ERR,CADENCE_INVALID");
+            return true;
+        }
+        return ble_gatt_start_cadence_write((uint32_t)period_ms);
+#else
+        app_log_write("ERR,CADENCE_REQUIRES_BLE_GATT");
+        return true;
+#endif
+    }
+
     if ((strcmp(cmd, "ARM,GET") == 0) || (strcmp(cmd, "CFG,GET_ARM") == 0))
     {
 #ifdef UWB_BLE_GATT_ENABLED
@@ -1276,7 +1488,7 @@ static bool handle_app_command(const char *cmd)
             }
             else
             {
-                char rule_text[224];
+                char rule_text[256];
                 safety_rule_format(rule_text, sizeof(rule_text), rule);
                 snprintf(output_buf, sizeof(output_buf), "ARM,RULE,%s", rule_text);
                 app_log_write(output_buf);
@@ -1389,6 +1601,52 @@ static bool handle_app_command(const char *cmd)
         uwb_event_log_trigger((uint32_t)(((uint64_t)NRF_RTC2->COUNTER * 1000u) / 32768u));
 #endif
         app_log_write("ACK,PYRO_FORWARD_NOW_ARMED");
+        return true;
+    }
+
+    if (strcmp(cmd, "RESP,DFU") == 0)
+    {
+        /* Relay an OTA request to the responder over UWB: it reboots into
+         * its BLE Secure DFU bootloader (UWBR_DFU). Sent after disconnect,
+         * like the fire window. */
+        fire_request_frames_remaining = 200u;
+        fire_request_code = POLL_MSG_FIRE_DFU_REBOOT;
+        app_log_write("ACK,RESP_DFU_FORWARD_ARMED");
+        return true;
+    }
+
+    /* Trigger logic evaluated by the vest (responder) on its own IMU: relay
+     * the arm / disarm order over UWB, sent after disconnect like the fire
+     * window. VEST,ARM,1,<left>,<up>: the sensor axes (+X -X +Y -Y +Z -Z)
+     * pointing to the wearer's left and up along the spine. */
+    if ((strncmp(cmd, "VEST,ARM,1,", 11) == 0) || (strcmp(cmd, "VEST,DISARM") == 0))
+    {
+        uint8_t code = POLL_MSG_FIRE_VEST_DISARM;
+
+        if (cmd[5] == 'A')
+        {
+            const char *arg = cmd + 11;
+            int left = vest_axis_code(arg);
+            int up = ((left >= 0) && (arg[2] == ',')) ? vest_axis_code(arg + 3) : -1;
+
+            /* Two different axes, nothing after them. */
+            if ((up < 0) || (arg[5] != '\0') || ((left >> 1) == (up >> 1)))
+            {
+                app_log_write("ERR,VEST_AXIS_INVALID");
+                return true;
+            }
+            code = (uint8_t)(POLL_MSG_FIRE_VEST_ARM | (left << 3) | up);
+        }
+
+        fire_request_frames_remaining = 200u;
+        fire_request_code = code;
+#ifdef UWB_BLE_GATT_ENABLED
+        /* The reset that follows a BLE command must not drop a saddle rule
+         * that is currently running. */
+        ble_gatt_shutdown_run_armed_after_reset = (safety_rule.count > 0u);
+#endif
+        app_log_write((code == POLL_MSG_FIRE_VEST_DISARM) ? "ACK,VEST_DISARM_FORWARD_ARMED"
+                                                          : "ACK,VEST_ARM_FORWARD_ARMED");
         return true;
     }
 
@@ -1527,6 +1785,59 @@ static bool handle_app_command(const char *cmd)
     return true;
 }
 
+#ifdef UWB_BLE_GATT_ENABLED
+#define RTC2_TICK_MASK 0x00FFFFFFu /* RTC2 COUNTER: 24-bit @ 32768 Hz */
+
+/* Wake-up only: ranging_cadence_wait() re-checks its deadline itself. */
+void RTC2_IRQHandler(void)
+{
+    NRF_RTC2->EVENTS_COMPARE[0] = 0u;
+    (void)NRF_RTC2->EVENTS_COMPARE[0];
+}
+
+/* Reduced-cadence mode: idle until ranging_period_ms has elapsed since the
+ * start of the cycle, CPU asleep between wake-ups (RTC2 COMPARE0 or any
+ * other interrupt). Commands, settings writes and the black box keep being
+ * serviced. The wait ends early when a relay window is pending (fire and
+ * DFU polls always go out back to back, at full rate), when a BLE client
+ * connects or when an admin reset is scheduled. */
+static void ranging_cadence_wait(uint32_t cycle_start_tick)
+{
+    uint32_t period_ticks = (ranging_period_ms * 32768u) / 1000u;
+
+    while ((fire_request_frames_remaining == 0u) &&
+           !ble_gatt_admin_shutdown_pending &&
+           !ble_nus_bridge_is_connected())
+    {
+        if (((NRF_RTC2->COUNTER - cycle_start_tick) & RTC2_TICK_MASK) >= period_ticks)
+        {
+            break;
+        }
+
+        process_app_commands();
+        uwb_event_log_service(rtc2_ms());
+        ble_gatt_service_event_log();
+
+        NRF_RTC2->EVENTS_COMPARE[0] = 0u;
+        NRF_RTC2->CC[0] = (cycle_start_tick + period_ticks) & RTC2_TICK_MASK;
+        NRF_RTC2->INTENSET = RTC_INTENSET_COMPARE0_Msk;
+        /* An RTC compare only fires if CC is at least 2 ticks ahead of
+         * COUNTER: sleep only when that still holds now that CC is set,
+         * otherwise spin for the last ticks. An interrupt taken between
+         * this check and WFE latches the event, so WFE returns at once. */
+        if ((((NRF_RTC2->COUNTER - cycle_start_tick) & RTC2_TICK_MASK) + 3u) < period_ticks)
+        {
+            /* Pending FPU exception flags would keep the core awake. */
+            __set_FPSCR(__get_FPSCR() & ~0x0000009Fu);
+            (void)__get_FPSCR();
+            NVIC_ClearPendingIRQ(FPU_IRQn);
+            __WFE();
+        }
+        NRF_RTC2->INTENCLR = RTC_INTENCLR_COMPARE0_Msk;
+    }
+}
+#endif
+
 /*
  * Entry point for initiator firmware.
  */
@@ -1607,6 +1918,13 @@ int ss_twr_initiator_custom(void)
 
     NRF_RTC2->PRESCALER = 0;
     NRF_RTC2->TASKS_START = 1;
+#ifdef UWB_BLE_GATT_ENABLED
+    /* RTC2 COMPARE0 wakes the reduced-cadence wait. Priority 6 is an
+     * application level the SoftDevice allows. */
+    NVIC_SetPriority(RTC2_IRQn, 6);
+    NVIC_ClearPendingIRQ(RTC2_IRQn);
+    NVIC_EnableIRQ(RTC2_IRQn);
+#endif
 
 #ifdef UWB_BLE_ADV_ENABLED
     ble_adv_init();
@@ -1620,6 +1938,7 @@ int ss_twr_initiator_custom(void)
         uwb_persistent_settings_t settings = uwb_persistent_settings_get();
         uint32_t boot_mode = NRF_POWER->GPREGRET;
         bool run_armed_boot = (boot_mode == BLE_GATT_BOOT_RUN_ARMED);
+        ranging_period_ms = settings.ranging_period_ms;
         if (run_armed_boot)
         {
             NRF_POWER->GPREGRET = 0u;
@@ -1692,6 +2011,9 @@ int ss_twr_initiator_custom(void)
                 continue;
             }
         }
+
+        /* Reference point of the reduced-cadence period. */
+        uint32_t cycle_start_tick = NRF_RTC2->COUNTER;
 #endif
 
         /* === Read accelerometer (robust) ===
@@ -2063,24 +2385,28 @@ int ss_twr_initiator_custom(void)
         }
 
         /* Evaluate the trigger rule every cycle, even when ranging failed:
-         * invalid measurements (no response -> no distance, no responder
-         * accel) must reset the hold timers. */
+         * an invalid distance (no response) must reset the DIST hold timers.
+         * Tilt conditions use the local (vest) accelerometer or the
+         * responder accel of this cycle (zeros = invalid when no response). */
         {
             uint32_t now_ms = (uint32_t)(((uint64_t)NRF_RTC2->COUNTER * 1000u) / 32768u);
+            int16_t ia[3] = { accel_data.x, accel_data.y, accel_data.z };
 #ifdef UWB_BLE_GATT_ENABLED
             /* Black box records every cycle: distance (sentinel on ranging
              * failure) + initiator accel + responder accel (zeros when no
              * response this cycle). */
-            {
-                int16_t ia[3] = { accel_data.x, accel_data.y, accel_data.z };
-                uwb_event_log_push(now_ms, cycle_dist_valid, cycle_dist_raw_m,
-                                   filtered_distance_m, ia, cycle_resp_accel);
-            }
+            uwb_event_log_push(now_ms, cycle_dist_valid, cycle_dist_raw_m,
+                               filtered_distance_m, ia, cycle_resp_accel);
 #endif
-            safety_service_triggers(now_ms, cycle_dist_valid, cycle_dist_m, cycle_resp_accel);
+            safety_service_triggers(now_ms, cycle_dist_valid, cycle_dist_m, ia, cycle_resp_accel);
         }
 
-#ifndef UWB_BLE_GATT_ENABLED
+#ifdef UWB_BLE_GATT_ENABLED
+        if (ranging_period_ms > 0u)
+        {
+            ranging_cadence_wait(cycle_start_tick);
+        }
+#else
         if (active_test_profile != UWB_TEST_PROFILE_TURBO_DISTANCE_ONLY)
         {
             Sleep(acquisition_period_ms);

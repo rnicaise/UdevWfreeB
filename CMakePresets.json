@@ -248,6 +248,15 @@
             }
         },
         {
+            "name": "responder_gena_ble_dfu_debug",
+            "inherits": "responder_gena_debug",
+            "displayName": "Responder GenA BMI323 BLE DFU App (Debug)",
+            "description": "Module B GenA linked after S113 for the BLE Secure DFU bootloader (OTA-able, app has no BLE)",
+            "cacheVariables": {
+                "UWB_BLE_DFU_APP_LAYOUT": "ON"
+            }
+        },
+        {
             "name": "responder_legacy_debug",
             "inherits": "responder_debug",
             "displayName": "Responder Legacy LIS2DH12 (Debug)"
@@ -399,6 +408,10 @@
         {
             "name": "responder_gena_dfu_debug",
             "configurePreset": "responder_gena_dfu_debug"
+        },
+        {
+            "name": "responder_gena_ble_dfu_debug",
+            "configurePreset": "responder_gena_ble_dfu_debug"
         },
         {
             "name": "responder_release",

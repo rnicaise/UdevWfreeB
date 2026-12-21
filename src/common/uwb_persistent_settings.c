@@ -27,7 +27,7 @@ typedef struct
     char     name[UWB_SETTINGS_NAME_MAX + 1u]; /* 16 bytes = 4 words */
     uwb_arm_rule_t rule;                       /* 25 words */
     uint32_t crc;
-    uint32_t reserved;
+    uint32_t ranging_period_word;              /* see period_word_encode() */
 } uwb_settings_record_t;
 
 /* Legacy v2 record layout (no rule) for migration. */
@@ -98,6 +98,31 @@ static uint32_t settings_crc_v1(const uwb_settings_record_v1_t *record)
     return record->magic ^ record->version ^ record->arm_mode ^ record->seq ^ 0xA5A55A5Au;
 }
 
+/* The ranging period lives in the word that v3 records used to leave
+ * unused, outside the record CRC, so existing records stay valid. The word
+ * is self-checking instead: low 16 bits = period in ms, high 16 bits = its
+ * bitwise complement. An erased word (0xFFFFFFFF), a zero word or any
+ * corrupted value decodes to 0 = full rate. */
+static uint32_t period_word_encode(uint32_t period_ms)
+{
+    return (period_ms & 0xFFFFu) | ((~period_ms & 0xFFFFu) << 16);
+}
+
+static uint32_t period_word_decode(uint32_t word)
+{
+    uint32_t period_ms = word & 0xFFFFu;
+
+    if ((((~word) >> 16) & 0xFFFFu) != period_ms)
+    {
+        return 0u;
+    }
+    if (period_ms > UWB_SETTINGS_RANGING_PERIOD_MAX_MS)
+    {
+        return 0u;
+    }
+    return period_ms;
+}
+
 static bool arm_mode_is_valid(uint32_t arm_mode)
 {
     return (arm_mode == UWB_SETTINGS_ARM_NONE) ||
@@ -116,7 +141,7 @@ static bool rule_is_valid(const uwb_arm_rule_t *rule)
     {
         const uwb_arm_cond_t *c = &rule->conds[i];
         bool last = (i == (rule->count - 1u));
-        if ((c->source != UWB_ARM_SRC_DIST) && (c->source != UWB_ARM_SRC_TILT))
+        if (c->source > UWB_ARM_SRC_MAX)
         {
             return false;
         }
@@ -262,6 +287,7 @@ static void settings_load_defaults(void)
     strncpy(m_settings.name, UWB_SETTINGS_NAME_DEFAULT, sizeof(m_settings.name) - 1u);
     m_settings.name[sizeof(m_settings.name) - 1u] = '\0';
     memset(&m_settings.rule, 0, sizeof(m_settings.rule));
+    m_settings.ranging_period_ms = 0u;
 }
 
 static void settings_apply_record(const uwb_settings_record_t *record)
@@ -271,6 +297,7 @@ static void settings_apply_record(const uwb_settings_record_t *record)
     memcpy(m_settings.name, record->name, sizeof(m_settings.name));
     m_settings.name[sizeof(m_settings.name) - 1u] = '\0';
     m_settings.rule = record->rule;
+    m_settings.ranging_period_ms = period_word_decode(record->ranging_period_word);
 }
 
 static void settings_mark_error(void)
@@ -362,13 +389,14 @@ uwb_persistent_settings_t uwb_persistent_settings_get(void)
     return m_settings;
 }
 
-static bool settings_start_write(const char *name, const uwb_arm_rule_t *rule)
+static bool settings_start_write(const char *name, const uwb_arm_rule_t *rule, uint32_t period_ms)
 {
     uint32_t page_number;
     uint32_t err_code;
 
     if (!uwb_persistent_settings_name_is_valid(name) ||
         !rule_is_valid(rule) ||
+        (period_ms > UWB_SETTINGS_RANGING_PERIOD_MAX_MS) ||
         (m_write_state != SETTINGS_WRITE_IDLE))
     {
         return false;
@@ -389,6 +417,7 @@ static bool settings_start_write(const char *name, const uwb_arm_rule_t *rule)
         m_pending_record.rule.conds[i].reserved = 0u;
     }
     m_pending_record.crc = settings_crc(&m_pending_record);
+    m_pending_record.ranging_period_word = period_word_encode(period_ms);
     m_write_success = false;
     m_write_error = false;
     m_write_state = SETTINGS_WRITE_ERASING;
@@ -417,17 +446,22 @@ bool uwb_persistent_settings_write_arm(uint32_t arm_mode)
 {
     uwb_arm_rule_t rule;
     rule_from_legacy_arm(arm_mode, &rule);
-    return settings_start_write(m_settings.name, &rule);
+    return settings_start_write(m_settings.name, &rule, m_settings.ranging_period_ms);
 }
 
 bool uwb_persistent_settings_write_rule(const uwb_arm_rule_t *rule)
 {
-    return settings_start_write(m_settings.name, rule);
+    return settings_start_write(m_settings.name, rule, m_settings.ranging_period_ms);
 }
 
 bool uwb_persistent_settings_write_name(const char *name)
 {
-    return settings_start_write(name, &m_settings.rule);
+    return settings_start_write(name, &m_settings.rule, m_settings.ranging_period_ms);
+}
+
+bool uwb_persistent_settings_write_ranging_period(uint32_t period_ms)
+{
+    return settings_start_write(m_settings.name, &m_settings.rule, period_ms);
 }
 
 bool uwb_persistent_settings_write_pending(void)

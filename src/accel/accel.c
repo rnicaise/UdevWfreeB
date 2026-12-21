@@ -48,9 +48,12 @@ static accel_backend_t active_backend = ACCEL_BACKEND_NONE;
 #define BMI323_REG_GYR_CONF   0x21u
 
 #define BMI323_CHIP_ID_EXPECTED 0x43u
+/* ODR 50 Hz, accel +-8 g / gyro +-500 deg/s, normal mode. */
 #define BMI323_ACC_CONF_VALUE 0x4027u
 #define BMI323_GYR_CONF_VALUE 0x4027u
+#define BMI323_CONF_ODR_MASK  0x000Fu
 #define BMI323_ERR_FATAL_MASK 0x0001u
+#define BMI323_ERR_CONF_MASK  0x0060u /* acc_conf_err | gyr_conf_err */
 
 static uint8_t bmi323_read_addr_flag = 0x80u;
 static uint8_t bmi323_read_data_lsb_idx = 2u;
@@ -698,6 +701,53 @@ bool accel_read_gyro(gyro_data_t *data)
     }
 
     return false;
+}
+
+int32_t accel_gyro_raw_to_mdps(int16_t raw)
+{
+    /* +-500 deg/s full scale (BMI323_GYR_CONF_VALUE): 500000 / 32768 mdps per LSB. */
+    return ((int32_t)raw * 15625) / 1024;
+}
+
+bool accel_set_output_rate_hz(uint16_t rate_hz)
+{
+    uint16_t odr;
+    uint16_t err_reg;
+
+    if (active_backend != ACCEL_BACKEND_BMI323)
+    {
+        return false;
+    }
+
+    switch (rate_hz)
+    {
+    case 50u:  odr = 0x7u; break;
+    case 100u: odr = 0x8u; break;
+    case 200u: odr = 0x9u; break;
+    case 400u: odr = 0xAu; break;
+    case 800u: odr = 0xBu; break;
+    default:   return false;
+    }
+
+    if (!bmi323_write_reg16(BMI323_REG_ACC_CONF,
+                            (uint16_t)((BMI323_ACC_CONF_VALUE & ~BMI323_CONF_ODR_MASK) | odr)))
+    {
+        return false;
+    }
+    if (!bmi323_write_reg16(BMI323_REG_GYR_CONF,
+                            (uint16_t)((BMI323_GYR_CONF_VALUE & ~BMI323_CONF_ODR_MASK) | odr)))
+    {
+        return false;
+    }
+
+    nrf_delay_ms(5u);
+
+    if (!bmi323_read_reg16(BMI323_REG_ERR_REG, &err_reg))
+    {
+        return false;
+    }
+
+    return (err_reg & (BMI323_ERR_FATAL_MASK | BMI323_ERR_CONF_MASK)) == 0u;
 }
 
 const char *accel_backend_name(void)

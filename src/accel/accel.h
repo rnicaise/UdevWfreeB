@@ -38,6 +38,13 @@ bool accel_read(accel_data_t *data);
 /* Read XYZ gyroscope raw values. Returns false and zeros when unavailable. */
 bool accel_read_gyro(gyro_data_t *data);
 
+/* Convert a raw gyroscope value to milli-degrees per second. */
+int32_t accel_gyro_raw_to_mdps(int16_t raw);
+
+/* Set the accelerometer and gyroscope output data rate (50, 100, 200, 400 or
+ * 800 Hz). BMI323 only; returns false when unsupported or rejected. */
+bool accel_set_output_rate_hz(uint16_t rate_hz);
+
 /* Human-readable active backend name for boot/debug logs. */
 const char *accel_backend_name(void);
 

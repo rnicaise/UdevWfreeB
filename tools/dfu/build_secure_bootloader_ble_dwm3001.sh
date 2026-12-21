@@ -8,7 +8,8 @@ set -euo pipefail
 sdk_root="${NRF5_SDK_ROOT:-${1:-nRF5_SDK_17.1.0_ddde560}}"
 repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
 sdk_root="$(cd "$repo_root/$sdk_root" 2>/dev/null || cd "$sdk_root"; pwd)"
-work_dir="$repo_root/build/dfu_bootloader_ble_dwm3001"
+work_dir="${DFU_BL_WORK_DIR:-$repo_root/build/dfu_bootloader_ble_dwm3001}"
+adv_name="${DFU_BLE_ADV_NAME:-UWBR_DFU}"
 source_dir="$sdk_root/examples/dfu/secure_bootloader/pca10100_s113_ble"
 armgcc_dir="$work_dir/armgcc"
 key_file="${DFU_PRIVATE_KEY:-$repo_root/secrets/dfu_private.pem}"
@@ -81,18 +82,19 @@ text = text.replace('$(PROJ_DIR)/pca10100_s113_ble/config', f'{makefile.parent.p
 makefile.write_text(text)
 PY
 
-python3 - <<'PY' "$work_dir/config/sdk_config.h"
+python3 - <<'PY' "$work_dir/config/sdk_config.h" "$adv_name"
 from pathlib import Path
 import sys
 
 path = Path(sys.argv[1])
+adv_name = sys.argv[2]
 text = path.read_text()
 replacements = {
     # No usable button on DWM3001 in the field: GPREGRET (BOOT,DFU) only
     '#define NRF_BL_DFU_ENTER_METHOD_BUTTON 1': '#define NRF_BL_DFU_ENTER_METHOD_BUTTON 0',
     # Give the web page time to reconnect and stream the update
     '#define NRF_BL_DFU_INACTIVITY_TIMEOUT_MS 120000': '#define NRF_BL_DFU_INACTIVITY_TIMEOUT_MS 120000',
-    '#define NRF_DFU_BLE_ADV_NAME "DfuTarg"': '#define NRF_DFU_BLE_ADV_NAME "UWBR_DFU"',
+    '#define NRF_DFU_BLE_ADV_NAME "DfuTarg"': f'#define NRF_DFU_BLE_ADV_NAME "{adv_name}"',
     # Same GAP address as the app: expose Service Changed so hosts drop their GATT cache
     '#define NRF_SDH_BLE_SERVICE_CHANGED 0': '#define NRF_SDH_BLE_SERVICE_CHANGED 1',
 }

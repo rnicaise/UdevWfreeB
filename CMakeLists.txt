@@ -85,6 +85,7 @@ set(FLASH_SIZE 0x00080000 CACHE STRING "Flash size" FORCE)   # 512KB
 set(RAM_SIZE   0x00020000 CACHE STRING "Ram size" FORCE)      # 128KB
 
 option(UWB_DFU_APP_LAYOUT "Build application for Nordic Secure DFU bootloader layout" OFF)
+option(UWB_BLE_DFU_APP_LAYOUT "Link app after S113 for the BLE Secure DFU bootloader, without enabling BLE in the app" OFF)
 option(UWB_BLE_ADV_ENABLED "Broadcast initiator distance in BLE advertising packets without SoftDevice" OFF)
 option(UWB_BLE_GATT_ENABLED "Expose initiator commands and telemetry over Nordic UART Service BLE GATT" OFF)
 option(UWB_BLE_GATT_STANDALONE "Diagnostic: build only a minimal S113/NUS app without UWB, SPI, or UART" OFF)
@@ -136,6 +137,19 @@ if(UWB_BLE_GATT_ENABLED)
     math(EXPR UWB_BLE_GATT_APP_RAM_SIZE "0x20020000 - ${UWB_BLE_GATT_APP_RAM_ADDR}" OUTPUT_FORMAT HEXADECIMAL)
     set(RAM_SIZE ${UWB_BLE_GATT_APP_RAM_SIZE} CACHE STRING "Ram size" FORCE)
     message("BLE GATT S113 layout: FLASH_ADDR=${FLASH_ADDR}, FLASH_SIZE=${FLASH_SIZE}, SETTINGS_ADDR=${UWB_BLE_GATT_SETTINGS_FLASH_ADDR}, RAM_ADDR=${RAM_ADDR}, RAM_SIZE=${RAM_SIZE}")
+endif()
+
+if(UWB_BLE_DFU_APP_LAYOUT)
+    if(UWB_BLE_GATT_ENABLED OR UWB_DFU_APP_LAYOUT)
+        message(FATAL_ERROR "UWB_BLE_DFU_APP_LAYOUT is exclusive with UWB_BLE_GATT_ENABLED and UWB_DFU_APP_LAYOUT")
+    endif()
+    # App linked after the S113 SoftDevice so the BLE Secure DFU bootloader
+    # (0x78000) can update it OTA. The app itself never enables the
+    # SoftDevice; interrupts reach it through the MBR/SD forwarding chain.
+    math(EXPR UWB_BLE_DFU_APP_FLASH_SIZE "${UWB_BLE_GATT_SETTINGS_FLASH_ADDR} - ${UWB_BLE_GATT_APP_FLASH_ADDR}" OUTPUT_FORMAT HEXADECIMAL)
+    set(FLASH_ADDR ${UWB_BLE_GATT_APP_FLASH_ADDR} CACHE STRING "Flash start address" FORCE)
+    set(FLASH_SIZE ${UWB_BLE_DFU_APP_FLASH_SIZE} CACHE STRING "Flash size" FORCE)
+    message("BLE DFU app layout (SD present, not enabled): FLASH_ADDR=${FLASH_ADDR}, FLASH_SIZE=${FLASH_SIZE}, BOOTLOADER_START=${UWB_DFU_BOOTLOADER_START}")
 endif()
 
 # SDK paths.
@@ -273,6 +287,7 @@ elseif(UWB_ROLE STREQUAL "initiator")
 elseif(UWB_ROLE STREQUAL "responder")
     list(APPEND PROJECT_SOURCES
         ${CMAKE_SOURCE_DIR}/src/responder/main_responder.c
+        ${CMAKE_SOURCE_DIR}/src/common/fall_detect.c
         ${CMAKE_SOURCE_DIR}/src/accel/accel.c
         ${CMAKE_SOURCE_DIR}/src/uart/uart_log.c
     )
@@ -440,6 +455,7 @@ target_compile_definitions(${TARGET_ELF} PRIVATE
     $<$<STREQUAL:${UWB_ACCEL_TARGET},auto>:UWB_ACCEL_TARGET_AUTO>
     $<$<BOOL:${UWB_BLE_ADV_ENABLED}>:UWB_BLE_ADV_ENABLED>
     $<$<BOOL:${UWB_BLE_GATT_ENABLED}>:UWB_BLE_GATT_ENABLED>
+    $<$<BOOL:${UWB_BLE_DFU_APP_LAYOUT}>:UWB_BLE_DFU_APP_LAYOUT>
     $<$<BOOL:${UWB_BLE_GATT_STANDALONE}>:UWB_BLE_GATT_STANDALONE>
     $<$<BOOL:${UWB_UART_RX_DISABLED}>:UWB_UART_RX_DISABLED>
     $<$<BOOL:${UWB_UART_TX_DISABLED}>:UWB_UART_TX_DISABLED>
