@@ -60,6 +60,7 @@ static volatile uint8_t m_rxq_tail;
 
 static volatile link_esb_stats_t m_stats;
 static uint32_t m_radio_irq_time;
+static uint32_t m_poll_count;
 
 static nrf_radio_request_t m_request =
 {
@@ -105,6 +106,7 @@ static void tx_kick(void)
 
     if (nrf_esb_write_payload(&payload) == NRF_SUCCESS)
     {
+        m_stats.writes++;
         m_tx_inflight = true;
     }
     else
@@ -210,12 +212,24 @@ static void slot_begin(void)
     m_stats.slots++;
     m_tx_inflight = false;
 
+    /* Le SoftDevice rend la radio hors tension : sans cela, toutes les
+     * écritures dans ses registres sont ignorées (vu le 2026-12-21). */
+    NRF_RADIO->POWER = RADIO_POWER_POWER_Enabled << RADIO_POWER_POWER_Pos;
+
     /* TIMER0 est remis à zéro et lancé à 1 MHz par le SoftDevice. */
     NRF_TIMER0->EVENTS_COMPARE[0] = 0u;
     NRF_TIMER0->EVENTS_COMPARE[1] = 0u;
     NRF_TIMER0->CC[0] = SLOT_LENGTH_US - SLOT_END_MARGIN_US;
     NRF_TIMER0->CC[1] = SLOT_POLL_US;
     NRF_TIMER0->INTENSET = TIMER_INTENSET_COMPARE0_Msk | TIMER_INTENSET_COMPARE1_Msk;
+
+    /* Pendant le créneau, le SoftDevice transmet au rappel les interruptions
+     * TIMER0 et RADIO, mais c'est à l'application de les activer (vu le
+     * 2026-12-21 : sans cela, le vélo n'émettait jamais). */
+    NVIC_ClearPendingIRQ(TIMER0_IRQn);
+    NVIC_EnableIRQ(TIMER0_IRQn);
+    NVIC_ClearPendingIRQ(RADIO_IRQn);
+    NVIC_EnableIRQ(RADIO_IRQn);
 
     if (!esb_configure())
     {
@@ -233,12 +247,16 @@ static void slot_begin(void)
     else
     {
         tx_kick();
+        m_stats.dbg_after_write = NRF_RADIO->STATE | (NRF_RADIO->INTENSET << 8);
     }
     esb_drain_events();
+    m_poll_count = 0u;
 }
 
 static void slot_end(void)
 {
+    m_stats.radio_state = NRF_RADIO->STATE;
+    m_stats.radio_inten = NRF_RADIO->INTENSET;
     NRF_TIMER0->INTENCLR = 0xFFFFFFFFu;
 
     NRF_RADIO->INTENCLR = 0xFFFFFFFFu;
@@ -266,6 +284,7 @@ static nrf_radio_signal_callback_return_param_t *slot_signal_cb(uint8_t signal_t
 
         case NRF_RADIO_CALLBACK_SIGNAL_TYPE_RADIO:
             m_radio_irq_time = v3_time_now();
+            m_stats.sig_radio++;
             nrf_esb_radio_irq_handler();
             esb_drain_events();
             if (!m_receiver)
@@ -276,10 +295,18 @@ static nrf_radio_signal_callback_return_param_t *slot_signal_cb(uint8_t signal_t
             break;
 
         case NRF_RADIO_CALLBACK_SIGNAL_TYPE_TIMER0:
+            m_stats.sig_timer++;
             if (NRF_TIMER0->EVENTS_COMPARE[1] != 0u)
             {
                 NRF_TIMER0->EVENTS_COMPARE[1] = 0u;
                 NRF_TIMER0->CC[1] += SLOT_POLL_US;
+                if (m_poll_count++ == 0u)
+                {
+                    m_stats.dbg_poll1 = NRF_RADIO->STATE | (NRF_RADIO->EVENTS_READY << 8) |
+                                        (NRF_RADIO->EVENTS_END << 9) | (NRF_RADIO->EVENTS_DISABLED << 10) |
+                                        ((NVIC_GetEnableIRQ(RADIO_IRQn) ? 1u : 0u) << 12) |
+                                        ((NVIC_GetPendingIRQ(RADIO_IRQn) ? 1u : 0u) << 13);
+                }
                 tx_kick();
                 esb_drain_events();
             }

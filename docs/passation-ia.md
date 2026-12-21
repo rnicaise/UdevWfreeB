@@ -18,8 +18,9 @@ la suite. Il se suffit à lui-même. Le détail du plan est dans
 - **Où on en est** : la version 3 tourne sur un boîtier maître réel, migré sans
   sonde par le portail. Il envoie les mesures de son capteur en direct. Le
   firmware 303 ajoute une liaison radio directe vélo → veste en ESB
-  ([liaison-velo-veste-esb.md](liaison-velo-veste-esb.md)) : installé sur le
-  maître, pas encore essayé avec le slave. La logique de chute n'est pas encore
+  ([liaison-velo-veste-esb.md](liaison-velo-veste-esb.md)), qui fonctionne
+  depuis le 307 : essayée sur la paire en 308, 10 événements sur 10 reçus,
+  en 2 à 11 ms. La logique de chute n'est pas encore
   dans la version 3. Branche `version-3` et étiquette envoyées sur GitHub le
   2026-12-21 ; portail non publié.
 - **Prochaine action** : voir la section 9.
@@ -92,8 +93,8 @@ Relevé par Bluetooth depuis le Mac le 2026-12-21.
 
 | Boîtier | État | Source |
 |---|---|---|
-| Maître de la paire en cours (carte `12fb3789`, nom Bluetooth `MAITRE 6358`) | Version 3, **firmware 303**, bootloader `TIR_DFU` | Lu directement (14 h 25) |
-| Slave de la même paire | **Inconnu.** Romain le dit en 302. Pas vu en Bluetooth à 14 h 25 (éteint, ou connecté à son Chrome). | Non confirmé |
+| Maître de la paire en cours (carte `12fb3789`, nom Bluetooth `MAITRE 6358`) | Version 3, **firmware 308**, bootloader `TIR_DFU` | Lu directement (14 h 42) |
+| Slave de la même paire (nom Bluetooth `SLAVE B244`) | Version 3, **firmware 308**, bootloader `UWBR_DFU`, rôle SLAVE reconnu | Lu directement (14 h 42) |
 | Paire du 15 octobre | Maître avec bootloader `TIR_DFU`, firmware UWB v1 ou v2 ; slave en v11 ou plus | Historique, non relu |
 | Boîtiers d'autres utilisateurs | Nombre et état inconnus. Ils devront être migrés. | — |
 
@@ -192,7 +193,7 @@ DFU_SD_REQ=0x102 tools/dfu/make_dfu_package.sh build/version3_debug/version3.hex
   secrets/dfu_private.pem build/dfu_packages/version3_v303.zip 303
 ```
 
-Prochain numéro libre : **304**. Chaque paquet prend un numéro supérieur au
+Prochain numéro libre : **309**. Chaque paquet prend un numéro supérieur au
 précédent.
 
 ### 7.2 Mettre à jour un boîtier version 3 depuis le Mac
@@ -303,9 +304,9 @@ Faits de sécurité établis en lisant le code et les firmwares compilés :
 
 Dans l'ordre proposé :
 
-1. **Slave de la paire en cours** : le passer en 303, vérifier un bip et le
-   nom `SLAVE xxxx`, puis essayer la liaison vélo → veste
-   ([liaison-velo-veste-esb.md](liaison-velo-veste-esb.md), section 6).
+1. **Liaison vélo → veste** : essayer la carte dans Chrome, mesurer sans
+   connexion Bluetooth et boîtiers portés, réduire les pertes, appairage par
+   paire ([liaison-velo-veste-esb.md](liaison-velo-veste-esb.md), section 6).
 2. **Essayer la carte « Mesures en direct » dans Chrome**, sur Mac puis sur
    Android, avec les deux boîtiers. Noter les pertes affichées.
 3. **Relever le sens du capteur** dans chaque boîtier avec cette carte (quel

@@ -131,6 +131,7 @@ static uint8_t m_last_seq = 0u;
 static uint32_t m_last_rx_t = 0u;
 static uint32_t m_link_lost = 0u;
 static uint32_t m_link_other = 0u;
+static uint32_t m_link_dup = 0u;
 static uint16_t m_peer_id = 0u;
 static uint16_t m_lock_id = 0u;               /* 0 : tout vélo accepté */
 static uint32_t m_evt_count = 0u;
@@ -717,6 +718,7 @@ static bool link_start(void)
     m_link_up = false;
     m_link_lost = 0u;
     m_link_other = 0u;
+    m_link_dup = 0u;
     m_link_read_fail = 0u;
 
     ok = link_esb_start(m_role == V3_ROLE_MASTER);
@@ -855,7 +857,16 @@ static void link_master_service(void)
         }
         else
         {
-            m_link_lost += (uint8_t)(d.seq - m_last_seq - 1u);
+            uint8_t step = (uint8_t)(d.seq - m_last_seq);
+
+            /* Même numéro : le vélo n'a pas eu l'accusé (créneau coupé) et a
+             * renvoyé le paquet. Numéro en arrière : paquet en retard. */
+            if ((step == 0u) || (step > 128u))
+            {
+                m_link_dup++;
+                continue;
+            }
+            m_link_lost += (uint32_t)step - 1u;
         }
         m_last_seq = d.seq;
         m_last_rx_t = t_rx;
@@ -961,15 +972,20 @@ static void link_status(void)
     else
     {
         (void)snprintf(line, sizeof(line),
-                       "ESB,VESTE,%s,%s,velo=%04X,rx=%lu,perdus=%lu,evt=%lu,lat_us=%ld,ecart=%ld,derive_ppm=%ld,creneaux=%lu,refus=%lu,err=%lu,autres=%lu",
+                       "ESB,VESTE,%s,%s,velo=%04X,rx=%lu,perdus=%lu,evt=%lu,lat_us=%ld,ecart=%ld,derive_ppm=%ld,creneaux=%lu,refus=%lu,err=%lu,autres=%lu,doublons=%lu",
                        link_esb_is_running() ? "ON" : "OFF", m_link_up ? "UP" : "DOWN",
                        (unsigned)m_peer_id, (unsigned long)st.rx, (unsigned long)m_link_lost,
                        (unsigned long)m_evt_count, (long)m_last_latency_us,
                        (long)(m_sync.valid ? m_sync.offset : 0),
                        (long)(m_sync.drift_valid ? m_sync.drift_ppm : 0),
                        (unsigned long)st.slots, (unsigned long)(st.blocked + st.canceled),
-                       (unsigned long)st.errors, (unsigned long)m_link_other);
+                       (unsigned long)st.errors, (unsigned long)m_link_other, (unsigned long)m_link_dup);
     }
+    reply(line);
+    (void)snprintf(line, sizeof(line), "ESB,DBG,radio=%lu,timer=%lu,ecrits=%lu,etat=%lu,inten=0x%lX,w=0x%lX,p1=0x%lX",
+                   (unsigned long)st.sig_radio, (unsigned long)st.sig_timer, (unsigned long)st.writes,
+                   (unsigned long)st.radio_state, (unsigned long)st.radio_inten,
+                   (unsigned long)st.dbg_after_write, (unsigned long)st.dbg_poll1);
     reply(line);
 }
 

@@ -29,6 +29,14 @@ typedef struct
     uint32_t rx;            /* veste : paquets reçus */
     uint32_t queue_drop;    /* file pleine */
     uint32_t errors;        /* incidents du SoftDevice ou de l'ESB */
+    /* Diagnostic */
+    uint32_t sig_radio;     /* interruptions radio reçues dans les créneaux */
+    uint32_t sig_timer;     /* interruptions TIMER0 reçues */
+    uint32_t writes;        /* paquets remis au pilote ESB */
+    uint32_t radio_state;   /* NRF_RADIO->STATE à la dernière fin de créneau */
+    uint32_t radio_inten;   /* NRF_RADIO->INTENSET à la dernière fin de créneau */
+    uint32_t dbg_after_write;  /* STATE | INTENSET<<8 juste après l'écriture */
+    uint32_t dbg_poll1;        /* STATE | READY<<8 | END<<9 | DISABLED<<10 | NVIC en<<12 | pend<<13 à 1 ms */
 } link_esb_stats_t;
 
 /* Heure du boîtier (RTC2 étendue à 32 bits), fournie par main_v3.c.

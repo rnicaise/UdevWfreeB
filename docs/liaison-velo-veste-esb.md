@@ -1,4 +1,4 @@
-# Liaison vélo → veste en ESB (firmware 303)
+# Liaison vélo → veste en ESB (firmware 303, fonctionne à partir de 307)
 
 État au 2026-12-21. Lot ajouté à la [feuille de route](feuille-de-route-sans-uwb.md).
 
@@ -72,7 +72,7 @@ Toutes passent par le Bluetooth (service série), une par ligne.
 
 | Commande | Boîtier | Réponse |
 |---|---|---|
-| `ESB,STATUS` | veste | `ESB,VESTE,<ON/OFF>,<UP/DOWN>,velo=<id>,rx=,perdus=,evt=,lat_us=,ecart=,derive_ppm=,creneaux=,refus=,err=,autres=` |
+| `ESB,STATUS` | veste | `ESB,VESTE,<ON/OFF>,<UP/DOWN>,velo=<id>,rx=,perdus=,evt=,lat_us=,ecart=,derive_ppm=,creneaux=,refus=,err=,autres=,doublons=` (les doublons sont des paquets renvoyés faute d'accusé : ignorés), puis une ligne de diagnostic `ESB,DBG,...` |
 | `ESB,STATUS` | vélo | `ESB,VELO,<ON/OFF>,acq=,echecs=,evt=,file=,creneaux=,refus=,err=,lect=` |
 | `ESB,ON` / `ESB,OFF` | les deux | `ACK,ESB,ON` / `ACK,ESB,OFF` (non gardé après un redémarrage) |
 | `ESB,TEST` | vélo | `ACK,ESB,TEST`, puis un événement `TEST` vers la veste |
@@ -104,6 +104,11 @@ et plus).
 
 Points techniques :
 
+- **Deux pièges des créneaux radio, trouvés sur les boîtiers le 2026-12-21** :
+  au début de chaque créneau, la radio est **hors tension** (toute écriture
+  dans ses registres est ignorée) et ses interruptions RADIO et TIMER0 ne sont
+  **pas activées**. `slot_begin()` fait les deux. Sans cela (firmwares 303 à
+  306), le vélo n'émettait jamais.
 - **Partage de la radio.** Le Bluetooth garde la priorité. L'ESB demande des
   créneaux de 8 ms « au plus tôt » au SoftDevice (*timeslot*), les enchaîne, et
   coupe la radio 0,7 ms avant la fin de chacun. Un créneau refusé est redemandé.
@@ -127,15 +132,33 @@ Points techniques :
 
 ## 6. Ce qui est vérifié
 
-| Sujet | État |
+Essai du 2026-12-21, `MAITRE 6358` et `SLAVE B244` en firmware 308, posés côte
+à côte, **tous deux connectés au Mac en Bluetooth** pendant la mesure (cas le
+moins favorable pour le partage de la radio).
+
+| Sujet | Résultat |
 |---|---|
-| Compilation, sans avertissement | Fait |
+| Événements d'essai du vélo reçus par la veste | **10 sur 10**, bip à chaque fois |
+| Délai mesure vélo → réception veste | **1,9 à 11,3 ms** (moyenne 7 ms) |
+| Paquets reçus par la veste, sur 20 s | **85 par seconde sur 100** ; 14 % perdus. Un événement n'est pas perdu pour autant : chaque paquet suivant le reporte |
+| Créneaux radio obtenus par la veste | 67 par seconde (environ 54 % du temps en écoute) avec le Bluetooth connecté |
+| Recalage des horloges | Écart stable, dérive lue entre −11 et −43 millionièmes |
 | Paquets, détection, recalage des horloges | Testé sur Mac ([test_link_proto.c](../tools/host_tests/test_link_proto.c)) |
-| Carte de la page | Testée sur Mac, page simulée ([portal_link_smoke.js](../tools/host_tests/portal_link_smoke.js)) |
-| Veste `MAITRE 6358` en 303 | Mise à jour faite, Bluetooth et commandes OK, créneaux radio obtenus (environ 66 par seconde, aucun refus, aucune erreur), liaison démarrée et en attente du vélo |
-| Vélo en 303 | **Pas fait** : le slave n'était pas visible |
-| Paquets reçus, pertes, délai des événements, recalage réel | **Pas mesuré** : il faut les deux boîtiers |
-| Effet sur le débit des mesures en direct en Bluetooth | Pas mesuré |
+| Carte de la page | Testée sur Mac, page simulée ([portal_link_smoke.js](../tools/host_tests/portal_link_smoke.js)) ; **pas essayée dans Chrome** |
+
+Pas mesuré :
+
+- pertes et délai **sans** connexion Bluetooth (cas d'usage réel, sûrement
+  meilleur : la veste écoute plus longtemps) ;
+- portée, boîtiers portés (corps entre les deux) ;
+- précision réelle du recalage des horloges (il faudrait un même choc vu par
+  les deux capteurs) ;
+- `CHOC` et `FREIN` sur de vrais mouvements ;
+- effet sur le débit des mesures en direct en Bluetooth ;
+- consommation.
+
+Pistes pour moins de pertes : créneaux plus courts ou prolongés
+(*extend*), plus de réessais côté vélo.
 
 ## 7. Un capteur vélo simple, sans UWB
 
