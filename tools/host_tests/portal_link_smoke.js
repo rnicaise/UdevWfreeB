@@ -88,5 +88,55 @@ function connectBox(role, fw) {
   feed("ESB,VELO,OFF,acq=500,echecs=3,evt=1,file=0,creneaux=800,refus=1,err=0,lect=0");
   assert.ok(get("btnLinkTest").disabled && !get("btnLinkOn").disabled, "liaison coupée : seul Activer");
 
+  run("onDisconnected()");
+
+  // Firmware 309 : copie des paquets en courbes, événements en traits.
+  const frame = (seq, ax) => {
+    const b = Buffer.alloc(13);
+    b[0] = seq & 0xFF; b.writeInt16LE(ax, 1); b.writeInt16LE(1000, 5);
+    return "%" + b.toString("base64").replace(/=+$/, "");
+  };
+  sent.length = 0;
+  connectBox("MAITRE", 308);
+  await sleep(20);
+  assert.strictEqual(get("lkFlux").style.display, "none", "pas de courbes en 308");
+  assert.ok(!sent.join("").includes("ESB,FLUX"), "pas de flux demandé en 308");
+  run("onDisconnected()");
+
+  sent.length = 0;
+  connectBox("MAITRE", 309);
+  await sleep(20);
+  assert.strictEqual(get("lkFlux").style.display, "", "courbes visibles en 309");
+  assert.ok(sent.join("").includes("ESB,FLUX,ON\n"), "flux demandé");
+  assert.ok(!logged().includes("ESB,FLUX"), "demande de flux non affichée");
+  feed("ACK,ESB,FLUX,ON");
+  assert.ok(!logged().includes("ACK,ESB,FLUX"), "accusé du flux non affiché");
+  assert.match(get("lkFluxTitle").textContent, /Reçu du vélo/);
+  feed(frame(250, 100));
+  feed(frame(251, 200));
+  feed("ESB,EVT,CHOC,5,3000,TIR_BLOQUE");
+  feed(frame(253, -1500)); // 252 perdu
+  feed(frame(254, 50));
+  run("linkFluxDraw()");
+  assert.strictEqual(run("lkFlux.received"), 4);
+  assert.strictEqual(run("lkFlux.tick"), 4, "trou compté");
+  assert.strictEqual(run("lkFlux.marks.length"), 1);
+  assert.strictEqual(run("lkFlux.marks[0].label"), "CHOC");
+  assert.strictEqual(run("lkFlux.marks[0].t"), run("lkFlux.samples[2].t"), "trait sur le paquet qui porte l'événement");
+  assert.strictEqual(get("lkAx").textContent, "0,05");
+  assert.strictEqual(get("lkAz").textContent, "1,00");
+  assert.ok(!logged().includes("%"), "trames non affichées dans la console");
+  run("onDisconnected()");
+  assert.strictEqual(run("lkFlux.received"), 0, "courbes vidées à la déconnexion");
+
+  sent.length = 0;
+  connectBox("SLAVE", 309);
+  await sleep(20);
+  assert.ok(sent.join("").includes("ESB,FLUX,ON\n"), "flux demandé au vélo");
+  assert.match(get("lkFluxTitle").textContent, /Envoyé à la veste/);
+  feed(frame(0, 0));
+  run("linkFluxDraw()");
+  assert.match(get("lkFluxNote").textContent, /partent vers la veste/);
+
   console.log("LINK PORTAL OK");
 })().catch(e => { console.error(e); process.exit(1); });

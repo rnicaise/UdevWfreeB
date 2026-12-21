@@ -266,6 +266,31 @@
     <button id="btnLinkOff" disabled>Couper</button>
   </div>
   <div class="note" id="lkHint"></div>
+  <div id="lkFlux" style="display:none">
+    <div class="chart">
+      <div class="chart-head">
+        <span class="chart-title"><span id="lkFluxTitle">Paquets</span> — accélération (g)</span>
+        <span class="legend">
+          <span><i style="background:#4da3ff"></i>X <b id="lkAx">—</b></span>
+          <span><i style="background:#f0883e"></i>Y <b id="lkAy">—</b></span>
+          <span><i style="background:#c297ff"></i>Z <b id="lkAz">—</b></span>
+        </span>
+      </div>
+      <canvas id="lkAccCanvas"></canvas>
+    </div>
+    <div class="chart">
+      <div class="chart-head">
+        <span class="chart-title">Rotation (°/s)</span>
+        <span class="legend">
+          <span><i style="background:#4da3ff"></i>X <b id="lkGx">—</b></span>
+          <span><i style="background:#f0883e"></i>Y <b id="lkGy">—</b></span>
+          <span><i style="background:#c297ff"></i>Z <b id="lkGz">—</b></span>
+        </span>
+      </div>
+      <canvas id="lkGyroCanvas"></canvas>
+    </div>
+    <div class="note" id="lkFluxNote"></div>
+  </div>
   <div class="kv" id="lkEvents" style="margin-top:8px"></div>
 </div>
 
@@ -462,6 +487,11 @@ function handleLine(text) {
     imuFrame(text);
     return;
   }
+  // Liaison vélo -> veste : copie de chaque paquet envoyé (vélo) ou reçu (veste)
+  if (text[0] === "%") {
+    linkFluxFrame(text);
+    return;
+  }
   // Boîte noire : lignes de données brutes (haute fréquence, pas de console)
   if (logRead.active && (text.startsWith("L,") || text.startsWith("LOG,BEGIN") || text.startsWith("LOG,END"))) {
     handleLogLine(text);
@@ -472,6 +502,7 @@ function handleLine(text) {
     return;
   }
   // Liaison vélo -> veste : état interrogé en silence
+  if (text.startsWith("ACK,ESB,FLUX,")) return;
   if (text.startsWith("ESB,VESTE,") || text.startsWith("ESB,VELO,")) {
     linkOnStatus(text);
     return;
@@ -1252,25 +1283,33 @@ function imuReset() {
   imu.tick = 0; imu.lastSeq = null; imu.received = 0; imu.samples = [];
 }
 
-function imuFrame(text) {
-  if (!imu.running || text.length !== 19) return;
+// Décode une trame (« # » ou « % » puis 13 octets en base64) et l'ajoute à src.
+// Renvoie la mesure ajoutée, ou null.
+function frameDecode(src, text) {
+  if (text.length !== 19) return null;
   let raw;
-  try { raw = atob(text.slice(1)); } catch (e) { return; }
-  if (raw.length !== 13) return;
+  try { raw = atob(text.slice(1)); } catch (e) { return null; }
+  if (raw.length !== 13) return null;
   // Le numéro avance d'une unité par période : un saut signale des mesures perdues.
   const seq = raw.charCodeAt(0);
-  if (imu.lastSeq !== null) imu.tick += ((seq - imu.lastSeq + 256) % 256) || 256;
-  imu.lastSeq = seq;
+  if (src.lastSeq !== null) src.tick += ((seq - src.lastSeq + 256) % 256) || 256;
+  src.lastSeq = seq;
   const i16 = k => {
     const u = raw.charCodeAt(1 + 2 * k) | (raw.charCodeAt(2 + 2 * k) << 8);
     return u > 32767 ? u - 65536 : u;
   };
-  const t = imu.tick * imu.period;
-  imu.samples.push({ t, v: [i16(0) / 1000, i16(1) / 1000, i16(2) / 1000,
-    i16(3) * IMU_GYRO_DPS_PER_LSB, i16(4) * IMU_GYRO_DPS_PER_LSB, i16(5) * IMU_GYRO_DPS_PER_LSB] });
-  imu.received++;
-  if (imu.samples[0].t < t - IMU_WINDOW_S - 2) imu.samples = imu.samples.filter(s => s.t >= t - IMU_WINDOW_S);
-  imuScheduleDraw();
+  const t = src.tick * src.period;
+  const sample = { t, v: [i16(0) / 1000, i16(1) / 1000, i16(2) / 1000,
+    i16(3) * IMU_GYRO_DPS_PER_LSB, i16(4) * IMU_GYRO_DPS_PER_LSB, i16(5) * IMU_GYRO_DPS_PER_LSB] };
+  src.samples.push(sample);
+  src.received++;
+  if (src.samples[0].t < t - IMU_WINDOW_S - 2) src.samples = src.samples.filter(s => s.t >= t - IMU_WINDOW_S);
+  return sample;
+}
+
+function imuFrame(text) {
+  if (!imu.running) return;
+  if (frameDecode(imu, text)) imuScheduleDraw();
 }
 
 function imuStats() {
@@ -1300,8 +1339,8 @@ function imuStatusText() {
     : `Arrêté — ${imu.received} mesures reçues, ${losses}`;
 }
 
-function imuDrawChart(canvas, first, scales, digits, valueIds) {
-  const last = imu.samples[imu.samples.length - 1];
+function imuDrawChart(canvas, first, scales, digits, valueIds, src = imu) {
+  const last = src.samples[src.samples.length - 1];
   valueIds.forEach((id, k) => { $(id).textContent = last ? imuFmt(last.v[first + k], digits) : "—"; });
   if (!canvas.getContext) return;
   const w = canvas.clientWidth, h = canvas.clientHeight;
@@ -1319,7 +1358,7 @@ function imuDrawChart(canvas, first, scales, digits, valueIds) {
   const pw = w - padL - padR, ph = h - padT - padB;
   const tNow = last ? last.t : 0, tMin = tNow - IMU_WINDOW_S;
   let peak = 0;
-  for (const s of imu.samples) {
+  for (const s of src.samples) {
     if (s.t < tMin) continue;
     for (let k = 0; k < 3; k++) peak = Math.max(peak, Math.abs(s.v[first + k]));
   }
@@ -1350,15 +1389,26 @@ function imuDrawChart(canvas, first, scales, digits, valueIds) {
   g.textAlign = "center"; g.fillText(`−${IMU_WINDOW_S / 2} s`, padL + pw / 2, h - 4);
   g.textAlign = "right";  g.fillText("maintenant", w - padR, h - 4);
 
+  // Événements : un trait vertical et son nom, sous les courbes.
+  (src.marks || []).forEach(m => {
+    if (m.t < tMin) return;
+    const xx = Math.round(x(m.t)) + 0.5;
+    g.strokeStyle = "#e5534b";
+    g.beginPath(); g.moveTo(xx, padT); g.lineTo(xx, padT + ph); g.stroke();
+    g.fillStyle = "#e5534b";
+    g.textAlign = xx > w - padR - 60 ? "right" : "left";
+    g.fillText(m.label, xx + (g.textAlign === "left" ? 3 : -3), padT + 10);
+  });
+
   // Courbes : le trait est interrompu là où des mesures manquent.
-  const gapMax = imu.period * 3;
+  const gapMax = src.period * 3;
   g.lineWidth = 1.5;
   g.lineJoin = "round";
   for (let k = 0; k < 3; k++) {
     let prev = null;
     g.strokeStyle = IMU_COLORS[k];
     g.beginPath();
-    for (const s of imu.samples) {
+    for (const s of src.samples) {
       if (s.t < tMin) continue;
       const px = x(s.t), py = y(Math.max(-range, Math.min(range, s.v[first + k])));
       if (prev === null || s.t - prev > gapMax) g.moveTo(px, py); else g.lineTo(px, py);
@@ -1401,7 +1451,50 @@ renderImu();
 // interrogée en silence toutes les 2 s. Les événements arrivent seuls : ESB,EVT,... et ESB,LINK,...
 const LINK_MIN_FW = 303;
 const LINK_POLL_MS = 2000;
-const link = { status: null, prevRx: null, prevAt: 0, rate: null, events: [], timer: null };
+const LINK_FLUX_MIN_FW = 309;
+const LINK_PERIOD_S = 328 / 32768; // un paquet par période du vélo
+const link = { status: null, prevRx: null, prevAt: 0, rate: null, events: [], timer: null, fluxAsked: false };
+// Copie des paquets : envoyés (vélo) ou reçus (veste), avec les événements en traits verticaux.
+const lkFlux = { tick: 0, lastSeq: null, received: 0, samples: [], marks: [], period: LINK_PERIOD_S,
+  pendingMark: null, drawPending: false };
+
+function linkFluxReset() {
+  Object.assign(lkFlux, { tick: 0, lastSeq: null, received: 0, samples: [], marks: [], pendingMark: null });
+}
+
+function linkFluxFrame(text) {
+  const s = frameDecode(lkFlux, text);
+  if (!s) return;
+  // L'événement est annoncé juste avant le paquet qui le porte.
+  if (lkFlux.pendingMark) {
+    lkFlux.marks.push({ t: s.t, label: lkFlux.pendingMark });
+    lkFlux.pendingMark = null;
+  }
+  lkFlux.marks = lkFlux.marks.filter(m => m.t >= s.t - IMU_WINDOW_S);
+  linkFluxScheduleDraw();
+}
+
+function linkFluxDraw() {
+  lkFlux.drawPending = false;
+  if ($("lkFlux").style.display === "none") return;
+  imuDrawChart($("lkAccCanvas"), 0, IMU_ACC_SCALES, 2, ["lkAx", "lkAy", "lkAz"], lkFlux);
+  imuDrawChart($("lkGyroCanvas"), 3, IMU_GYRO_SCALES, 1, ["lkGx", "lkGy", "lkGz"], lkFlux);
+  const sent = boxRole !== "MAITRE";
+  $("lkFluxNote").textContent = !lkFlux.received
+    ? (sent ? "En attente des premiers paquets…" : "En attente des paquets du vélo…")
+    : sent
+      ? "Mesures du capteur du vélo telles qu'elles partent vers la veste, 10 dernières secondes. Trait rouge : événement envoyé."
+      : "Mesures du capteur du vélo telles que la veste les reçoit, 10 dernières secondes. Trait rouge : événement reçu. "
+        + "Un trou dans la courbe : paquets perdus en route.";
+}
+
+function linkFluxScheduleDraw() {
+  if (lkFlux.drawPending) return;
+  lkFlux.drawPending = true;
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(linkFluxDraw);
+  else setTimeout(linkFluxDraw, 50);
+}
+if (typeof window !== "undefined") window.addEventListener("resize", linkFluxScheduleDraw);
 
 function linkParse(text) {
   const p = text.split(",");
@@ -1428,6 +1521,7 @@ function linkOnEvent(text) {
   const lat = p.length > 4 ? parseInt(p[4], 10) : NaN;
   link.events.unshift({ at: new Date(), type: p[2], n: p[3], lat });
   link.events = link.events.slice(0, 8);
+  lkFlux.pendingMark = lkFlux.pendingMark ? `${lkFlux.pendingMark}+${p[2]}` : p[2];
   renderLink();
 }
 
@@ -1447,7 +1541,17 @@ function renderLink() {
   } else if (!show && link.timer) {
     clearInterval(link.timer); link.timer = null;
   }
+  const flux = show && fwVersion >= LINK_FLUX_MIN_FW;
+  $("lkFlux").style.display = flux ? "" : "none";
+  if (flux && !link.fluxAsked) {
+    link.fluxAsked = true;
+    send("ESB,FLUX,ON", true);
+  }
   if (!show) return;
+  if (flux) {
+    $("lkFluxTitle").textContent = master ? "Reçu du vélo" : "Envoyé à la veste";
+    linkFluxScheduleDraw(); // la carte vient peut-être d'apparaître
+  }
   const rate = link.rate === null ? "" : ` — ${Math.round(link.rate)} par seconde`;
   if (!st) {
     ["lkState", "lkPackets", "lkClock", "lkRadio"].forEach(id => $(id).textContent = "…");
@@ -1477,7 +1581,8 @@ function renderLink() {
 }
 
 function linkReset() {
-  link.status = null; link.prevRx = null; link.rate = null; link.events = [];
+  link.status = null; link.prevRx = null; link.rate = null; link.events = []; link.fluxAsked = false;
+  linkFluxReset();
 }
 
 $("btnLinkTest").onclick = () => send("ESB,TEST");

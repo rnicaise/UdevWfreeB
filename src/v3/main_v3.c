@@ -68,6 +68,10 @@
 #define V3_STREAM_PAYLOAD_LEN     13u
 #define V3_STREAM_FRAME_LEN       20u
 #define V3_STREAM_FIFO_LEN        32u
+/* Même trame, commencée par '%', pour les paquets de la liaison : envoyés
+ * (vélo) ou reçus (veste). Le numéro est celui du paquet. */
+#define V3_STREAM_PREFIX_IMU      '#'
+#define V3_STREAM_PREFIX_LINK     '%'
 
 /* Liaison vélo -> veste. */
 #define V3_LINK_PERIOD_TICKS      328u        /* 99,9 mesures par seconde */
@@ -101,6 +105,7 @@ static uint32_t m_stream_sent = 0u;
 static uint32_t m_stream_dropped = 0u;
 static uint32_t m_stream_read_fail = 0u;
 static uint32_t m_stream_hz = 0u;
+static bool m_link_flux = false;                 /* ESB,FLUX,ON */
 
 /* Heure du boîtier sur 32 bits : RTC2 (24 bits) et le nombre de retours à
  * zéro. Bit 0 de m_rtc_state : retour à zéro compté mais pas encore effacé
@@ -492,14 +497,14 @@ static void enter_dfu(void)
 
 /* ------------------------------------------------------ mesures en direct */
 
-static void stream_encode_frame(const uint8_t *payload, uint8_t *frame)
+static void stream_encode_frame(char prefix, const uint8_t *payload, uint8_t *frame)
 {
     static const char alphabet[] =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     uint8_t *out = frame;
     uint32_t v;
 
-    *out++ = (uint8_t)'#';
+    *out++ = (uint8_t)prefix;
     /* 13 octets = 4 groupes de 3 octets, puis 1 octet (2 caractères). */
     for (uint32_t i = 0u; i < 12u; i += 3u)
     {
@@ -533,22 +538,11 @@ static uint32_t imu_rate_needed(void)
     return hz;
 }
 
-static void stream_push_sample(uint8_t seq)
+/* Met une trame dans la file d'envoi Bluetooth. */
+static void stream_push_frame(char prefix, uint8_t seq, const int16_t v[6])
 {
-    accel_data_t acc;
-    gyro_data_t gyro;
     uint8_t payload[V3_STREAM_PAYLOAD_LEN];
-    int16_t v[6];
 
-    m_stream_sampled++;
-    if (!accel_read(&acc) || !accel_read_gyro(&gyro))
-    {
-        m_stream_read_fail++;
-        return;
-    }
-
-    v[0] = acc.x;  v[1] = acc.y;  v[2] = acc.z;
-    v[3] = gyro.x; v[4] = gyro.y; v[5] = gyro.z;
     payload[0] = seq;
     for (uint32_t i = 0u; i < 6u; i++)
     {
@@ -564,27 +558,61 @@ static void stream_push_sample(uint8_t seq)
         m_stream_fifo_count--;
         m_stream_dropped++;
     }
-    stream_encode_frame(payload,
+    stream_encode_frame(prefix, payload,
                         m_stream_fifo[(m_stream_fifo_head + m_stream_fifo_count) % V3_STREAM_FIFO_LEN]);
     m_stream_fifo_count++;
+}
+
+static void stream_push_sample(uint8_t seq)
+{
+    accel_data_t acc;
+    gyro_data_t gyro;
+    int16_t v[6];
+
+    m_stream_sampled++;
+    if (!accel_read(&acc) || !accel_read_gyro(&gyro))
+    {
+        m_stream_read_fail++;
+        return;
+    }
+
+    v[0] = acc.x;  v[1] = acc.y;  v[2] = acc.z;
+    v[3] = gyro.x; v[4] = gyro.y; v[5] = gyro.z;
+    stream_push_frame(V3_STREAM_PREFIX_IMU, seq, v);
+}
+
+/* Liaison : copie d'un paquet vers la page, si elle l'a demandé. */
+static void link_flux_push(const link_data_t *d)
+{
+    int16_t v[6];
+
+    if (!m_link_flux)
+    {
+        return;
+    }
+    v[0] = d->acc_mg[0];   v[1] = d->acc_mg[1];   v[2] = d->acc_mg[2];
+    v[3] = d->gyro_raw[0]; v[4] = d->gyro_raw[1]; v[5] = d->gyro_raw[2];
+    stream_push_frame(V3_STREAM_PREFIX_LINK, d->seq, v);
 }
 
 static void stream_service(void)
 {
     uint32_t tick;
 
-    if (!m_stream_on)
-    {
-        return;
-    }
     if (!ble_nus_bridge_is_client_ready())
     {
-        stream_halt();
+        if (m_stream_on)
+        {
+            stream_halt();
+        }
+        m_link_flux = false;
+        m_stream_fifo_head = 0u;
+        m_stream_fifo_count = 0u;
         return;
     }
 
     tick = m_stream_tick;
-    if (tick != m_stream_tick_done)
+    if (m_stream_on && (tick != m_stream_tick_done))
     {
         m_stream_tick_done = tick;
         stream_push_sample((uint8_t)tick);
@@ -790,6 +818,7 @@ static void link_slave_sample(void)
     d.evt_t = m_evt_t;
     link_pack(&d, pkt);
     (void)link_esb_send(pkt, (uint8_t)sizeof(pkt));
+    link_flux_push(&d);
 }
 
 /* Veste : un événement du vélo. Le tir n'est pas branché en version 3 : on
@@ -890,6 +919,7 @@ static void link_master_service(void)
                 link_master_event(&d, t_rx);
             }
         }
+        link_flux_push(&d);
     }
 
     if (m_link_up && ((v3_time_now() - m_last_rx_t) > V3_LINK_DOWN_TICKS))
@@ -1043,6 +1073,13 @@ static bool handle_link_command(const char *cmd)
         m_link_wanted = false;
         link_stop();
         reply("ACK,ESB,OFF");
+    }
+    else if ((strcmp(cmd, "FLUX,ON") == 0) || (strcmp(cmd, "FLUX,OFF") == 0))
+    {
+        /* Copie de chaque paquet vers la page (trames '%'), jusqu'à la
+         * déconnexion. */
+        m_link_flux = (cmd[6] == 'N');
+        reply(m_link_flux ? "ACK,ESB,FLUX,ON" : "ACK,ESB,FLUX,OFF");
     }
     else if (strcmp(cmd, "TEST") == 0)
     {

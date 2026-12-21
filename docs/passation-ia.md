@@ -20,7 +20,8 @@ la suite. Il se suffit à lui-même. Le détail du plan est dans
   firmware 303 ajoute une liaison radio directe vélo → veste en ESB
   ([liaison-velo-veste-esb.md](liaison-velo-veste-esb.md)), qui fonctionne
   depuis le 307 : essayée sur la paire en 308, 10 événements sur 10 reçus,
-  en 2 à 11 ms. La logique de chute n'est pas encore
+  en 2 à 11 ms. Le 309 trace dans la page les paquets envoyés (vélo) et reçus
+  (veste), avec les événements. La logique de chute n'est pas encore
   dans la version 3. Branche `version-3` et étiquette envoyées sur GitHub le
   2026-12-21 ; portail non publié.
 - **Prochaine action** : voir la section 9.
@@ -93,8 +94,8 @@ Relevé par Bluetooth depuis le Mac le 2026-12-21.
 
 | Boîtier | État | Source |
 |---|---|---|
-| Maître de la paire en cours (carte `12fb3789`, nom Bluetooth `MAITRE 6358`) | Version 3, **firmware 308**, bootloader `TIR_DFU` | Lu directement (14 h 42) |
-| Slave de la même paire (nom Bluetooth `SLAVE B244`) | Version 3, **firmware 308**, bootloader `UWBR_DFU`, rôle SLAVE reconnu | Lu directement (14 h 42) |
+| Maître de la paire en cours (carte `12fb3789`, nom Bluetooth `MAITRE 6358`) | Version 3, **firmware 309**, bootloader `TIR_DFU` | Lu directement (17 h 40) |
+| Slave de la même paire (nom Bluetooth `SLAVE B244`) | Version 3, **firmware 309**, bootloader `UWBR_DFU`, rôle SLAVE reconnu | Lu directement (17 h 40) |
 | Paire du 15 octobre | Maître avec bootloader `TIR_DFU`, firmware UWB v1 ou v2 ; slave en v11 ou plus | Historique, non relu |
 | Boîtiers d'autres utilisateurs | Nombre et état inconnus. Ils devront être migrés. | — |
 
@@ -193,7 +194,7 @@ DFU_SD_REQ=0x102 tools/dfu/make_dfu_package.sh build/version3_debug/version3.hex
   secrets/dfu_private.pem build/dfu_packages/version3_v303.zip 303
 ```
 
-Prochain numéro libre : **309**. Chaque paquet prend un numéro supérieur au
+Prochain numéro libre : **310**. Chaque paquet prend un numéro supérieur au
 précédent.
 
 ### 7.2 Mettre à jour un boîtier version 3 depuis le Mac

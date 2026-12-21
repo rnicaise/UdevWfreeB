@@ -80,6 +80,7 @@ Toutes passent par le Bluetooth (service série), une par ligne.
 | `ESB,LOCK,<id>` | veste | n'accepte plus que ce vélo (`0` : tous). Non gardé après un redémarrage |
 | `ESB,CFG` | vélo | `ESB,CFG,<choc mg>,<frein mg>,<frein ms>,<réarmement ms>` |
 | `ESB,CFG,<choc mg>,<frein mg>,<frein ms>,<réarmement ms>` | vélo | `ACK,ESB,CFG,...` (non gardé après un redémarrage) |
+| `ESB,FLUX,ON` / `ESB,FLUX,OFF` | les deux (309) | `ACK,ESB,FLUX,ON` puis une trame `%` par paquet : envoyé (vélo) ou reçu (veste), jusqu'à la déconnexion |
 | `TIME` | les deux | `TIME,<heure du boîtier>` |
 
 Lignes envoyées sans demande :
@@ -90,8 +91,15 @@ Lignes envoyées sans demande :
 
 Le délai d'un événement va de la mesure sur le vélo à sa réception par la veste.
 
+Trame `%` (firmware 309) : même format que les mesures en direct (`#`), soit
+`%`, 18 caractères base64 et `\n` ; les 13 octets sont le numéro du paquet
+(8 bits), ax ay az en mg, gx gy gz bruts. Un trou dans les numéros côté veste
+est un paquet perdu en route.
+
 La page affiche tout cela dans la carte « Liaison vélo → veste » (firmware 303
-et plus).
+et plus). À partir du 309, elle demande le flux et trace les 10 dernières
+secondes : sur le vélo « Envoyé à la veste », sur la veste « Reçu du vélo », avec
+un trait rouge sur le paquet qui porte chaque événement.
 
 ## 5. Comment c'est construit
 
@@ -145,6 +153,12 @@ moins favorable pour le partage de la radio).
 | Recalage des horloges | Écart stable, dérive lue entre −11 et −43 millionièmes |
 | Paquets, détection, recalage des horloges | Testé sur Mac ([test_link_proto.c](../tools/host_tests/test_link_proto.c)) |
 | Carte de la page | Testée sur Mac, page simulée ([portal_link_smoke.js](../tools/host_tests/portal_link_smoke.js)) ; **pas essayée dans Chrome** |
+
+Essai du flux en 309 (mêmes conditions, 13 s, 5 événements d'essai) : le vélo
+a copié 100 paquets par seconde sans trou, la veste 84 par seconde (16 %
+perdus). Les valeurs sont les mêmes des deux côtés, et chaque événement tombe
+sur le même numéro de paquet côté vélo et côté veste. Délais des 5 événements :
+3,3 à 9,8 ms.
 
 Pas mesuré :
 

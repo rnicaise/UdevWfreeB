@@ -8,7 +8,7 @@ int main(void)
     uint8_t payload[13], frame[20];
     payload[0] = 200;
     for (int i = 0; i < 6; i++) { payload[1 + 2 * i] = (uint8_t)((uint16_t)v[i] & 0xFF); payload[2 + 2 * i] = (uint8_t)((uint16_t)v[i] >> 8); }
-    stream_encode_frame(payload, frame);
+    stream_encode_frame('#', payload, frame);
     fwrite(frame, 1, 20, stdout);
     return 0;
 }
