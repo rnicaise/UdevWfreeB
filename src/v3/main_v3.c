@@ -9,6 +9,11 @@
  *   - répond à CFG,GET_ROLE / CFG,GET_FW / CFG,GET_NAME / DIAG,STATUS / PING ;
  *   - passe en mode mise à jour sur BOOT,DFU ;
  *   - envoie les mesures du capteur en direct sur IMU,START,<hz> (lot 3) ;
+ *   - relie directement le vélo (slave) à la veste (maître) par radio ESB,
+ *     en partageant la radio avec le Bluetooth : le vélo envoie ses mesures
+ *     et ses événements (choc, freinage, essai) 100 fois par seconde, la
+ *     veste recale les deux horloges et bipe à chaque événement reçu. Le tir
+ *     reste bloqué ;
  *   - revient seule en mode mise à jour si elle se bloque ou si le Bluetooth
  *     ne démarre pas (chien de garde).
  *
@@ -37,6 +42,8 @@
 
 #include "../accel/accel.h"
 #include "../board/pyro_buzzer.h"
+#include "link_esb.h"
+#include "link_proto.h"
 
 /* Sortie de tir du maître. Le portage Qorvo utilise cette même broche comme
  * "réveil" de la puce UWB et lui envoie une impulsion dans dwt_probe() : ce
@@ -61,6 +68,12 @@
 #define V3_STREAM_PAYLOAD_LEN     13u
 #define V3_STREAM_FRAME_LEN       20u
 #define V3_STREAM_FIFO_LEN        32u
+
+/* Liaison vélo -> veste. */
+#define V3_LINK_PERIOD_TICKS      328u        /* 99,9 mesures par seconde */
+#define V3_LINK_DOWN_TICKS        6554u       /* 200 ms sans paquet : liaison perdue */
+#define V3_LINK_EVT_MAX_AGE_TICKS 9830u       /* événement vu à la reprise : 300 ms au plus */
+#define V3_LINK_IMU_HZ            100u
 
 typedef enum
 {
@@ -87,6 +100,42 @@ static uint32_t m_stream_sampled = 0u;
 static uint32_t m_stream_sent = 0u;
 static uint32_t m_stream_dropped = 0u;
 static uint32_t m_stream_read_fail = 0u;
+static uint32_t m_stream_hz = 0u;
+
+/* Heure du boîtier sur 32 bits : RTC2 (24 bits) et le nombre de retours à
+ * zéro. Bit 0 de m_rtc_state : retour à zéro compté mais pas encore effacé
+ * (voir v3_time_now). */
+static volatile uint32_t m_rtc_state = 0u;
+
+/* Liaison : commun */
+static bool m_link_wanted = false;
+static volatile uint32_t m_link_tick = 0u;
+static uint32_t m_link_tick_done = 0u;
+
+/* Liaison : vélo */
+static link_detect_t m_detect;
+static link_detect_cfg_t m_detect_cfg = LINK_DETECT_CFG_DEFAULT;
+static uint8_t m_link_seq = 0u;
+static uint8_t m_evt_seq = 0u;
+static uint8_t m_evt_type = 0u;
+static uint32_t m_evt_t = 0u;
+static bool m_test_pending = false;
+static uint32_t m_link_read_fail = 0u;
+
+/* Liaison : veste */
+static link_sync_t m_sync;
+static bool m_link_up = false;
+static bool m_have_evt_seq = false;
+static uint8_t m_last_evt_seq = 0u;
+static uint8_t m_last_seq = 0u;
+static uint32_t m_last_rx_t = 0u;
+static uint32_t m_link_lost = 0u;
+static uint32_t m_link_other = 0u;
+static uint16_t m_peer_id = 0u;
+static uint16_t m_lock_id = 0u;               /* 0 : tout vélo accepté */
+static uint32_t m_evt_count = 0u;
+static int32_t m_last_latency_us = -1;
+static uint8_t m_beep_pending = 0u;
 
 /* Appelée par des sources du SDK Qorvo. */
 void test_run_info(unsigned char *data)
@@ -147,6 +196,20 @@ static void recover_after_watchdog_reset(void)
     {
         NRF_POWER->GPREGRET = V3_BOOTLOADER_DFU_START;
         NVIC_SystemReset();
+    }
+}
+
+/* Une faute bloque le boîtier au lieu de le redémarrer : le chien de garde
+ * le fait alors repartir en mode mise à jour, toujours joignable. */
+void app_error_fault_handler(uint32_t id, uint32_t pc, uint32_t info)
+{
+    (void)id;
+    (void)pc;
+    (void)info;
+    __disable_irq();
+    firing_output_hold_low();
+    for (;;)
+    {
     }
 }
 
@@ -304,8 +367,69 @@ static void boot_beeps(void)
 
 /* --------------------------------------------------------------- horloge */
 
+/* Heure du boîtier sur 32 bits, appelable à toute priorité, y compris dans
+ * le rappel radio (priorité 0) qui peut interrompre RTC2_IRQHandler. */
+uint32_t v3_time_now(void)
+{
+    uint32_t s1;
+    uint32_t s2;
+    uint32_t counter;
+    uint32_t pending;
+    uint32_t wraps;
+
+    do
+    {
+        s1 = m_rtc_state;
+        counter = NRF_RTC2->COUNTER;
+        pending = NRF_RTC2->EVENTS_OVRFLW;
+        s2 = m_rtc_state;
+    } while (s1 != s2);
+
+    wraps = s1 >> 1;
+    /* Retour à zéro survenu mais pas encore compté par l'interruption. */
+    if ((pending != 0u) && ((s1 & 1u) == 0u) && (counter < 0x00800000u))
+    {
+        wraps++;
+    }
+    return (wraps << 24) | counter;
+}
+
+static void rtc_next_compare(uint32_t channel, uint32_t period, volatile uint32_t *count)
+{
+    uint32_t late = (NRF_RTC2->COUNTER - NRF_RTC2->CC[channel]) & V3_RTC_COUNTER_MASK;
+    uint32_t steps = 1u + (late / period);
+    uint32_t next = NRF_RTC2->CC[channel] + (steps * period);
+
+    /* Une comparaison à moins de 2 battements du compteur peut être
+     * manquée : viser alors la période suivante. */
+    if (((next - NRF_RTC2->COUNTER) & V3_RTC_COUNTER_MASK) < 3u)
+    {
+        next += period;
+        steps++;
+    }
+    NRF_RTC2->CC[channel] = next & V3_RTC_COUNTER_MASK;
+    *count += steps;
+}
+
 void RTC2_IRQHandler(void)
 {
+    if (NRF_RTC2->EVENTS_OVRFLW != 0u)
+    {
+        /* Une seule écriture compte le retour à zéro et lève le bit 0 ;
+         * l'événement est effacé ensuite, puis le bit 0. */
+        m_rtc_state = (((m_rtc_state >> 1) + 1u) << 1) | 1u;
+        NRF_RTC2->EVENTS_OVRFLW = 0u;
+        (void)NRF_RTC2->EVENTS_OVRFLW;
+        m_rtc_state &= ~1u;
+    }
+
+    if (NRF_RTC2->EVENTS_COMPARE[2] != 0u)
+    {
+        NRF_RTC2->EVENTS_COMPARE[2] = 0u;
+        (void)NRF_RTC2->EVENTS_COMPARE[2];
+        rtc_next_compare(2u, V3_LINK_PERIOD_TICKS, &m_link_tick);
+    }
+
     if (NRF_RTC2->EVENTS_COMPARE[0] != 0u)
     {
         NRF_RTC2->EVENTS_COMPARE[0] = 0u;
@@ -318,27 +442,12 @@ void RTC2_IRQHandler(void)
 
     if (NRF_RTC2->EVENTS_COMPARE[1] != 0u)
     {
-        uint32_t late;
-        uint32_t steps;
-        uint32_t next;
-
         NRF_RTC2->EVENTS_COMPARE[1] = 0u;
         (void)NRF_RTC2->EVENTS_COMPARE[1];
         /* m_stream_tick compte les périodes réellement écoulées : la page
          * en déduit l'heure de chaque mesure. Un traitement en retard saute
          * donc des numéros au lieu de décaler l'horloge. */
-        late = (NRF_RTC2->COUNTER - NRF_RTC2->CC[1]) & V3_RTC_COUNTER_MASK;
-        steps = 1u + (late / m_stream_period_ticks);
-        next = NRF_RTC2->CC[1] + (steps * m_stream_period_ticks);
-        /* Une comparaison à moins de 2 battements du compteur peut être
-         * manquée : viser alors la période suivante. */
-        if (((next - NRF_RTC2->COUNTER) & V3_RTC_COUNTER_MASK) < 3u)
-        {
-            next += m_stream_period_ticks;
-            steps++;
-        }
-        NRF_RTC2->CC[1] = next & V3_RTC_COUNTER_MASK;
-        m_stream_tick += steps;
+        rtc_next_compare(1u, m_stream_period_ticks, &m_stream_tick);
     }
 }
 
@@ -348,7 +457,8 @@ static void tick_start(void)
     NRF_RTC2->TASKS_CLEAR = 1u;
     NRF_RTC2->CC[0] = V3_TICK_PERIOD_RTC_TICKS;
     NRF_RTC2->EVENTS_COMPARE[0] = 0u;
-    NRF_RTC2->INTENSET = RTC_INTENSET_COMPARE0_Msk;
+    NRF_RTC2->EVENTS_OVRFLW = 0u;
+    NRF_RTC2->INTENSET = RTC_INTENSET_COMPARE0_Msk | RTC_INTENSET_OVRFLW_Msk;
     NVIC_SetPriority(RTC2_IRQn, 6);
     NVIC_ClearPendingIRQ(RTC2_IRQn);
     NVIC_EnableIRQ(RTC2_IRQn);
@@ -362,9 +472,12 @@ static void reply(const char *line)
     (void)ble_nus_bridge_send_line_wait(line);
 }
 
+static void link_stop(void);
+
 static void enter_dfu(void)
 {
     reply("ACK,BOOT_DFU");
+    link_stop();
     nrf_delay_ms(150);
     ble_nus_bridge_disconnect_and_stop_advertising();
     nrf_delay_ms(150);
@@ -405,6 +518,18 @@ static void stream_halt(void)
 {
     NRF_RTC2->INTENCLR = RTC_INTENCLR_COMPARE1_Msk;
     m_stream_on = false;
+    m_stream_hz = 0u;
+}
+
+static uint32_t imu_rate_needed(void)
+{
+    uint32_t hz = (m_stream_hz < 50u) ? 50u : m_stream_hz;
+
+    if (link_esb_is_running() && (m_role == V3_ROLE_SLAVE) && (hz < V3_LINK_IMU_HZ))
+    {
+        hz = V3_LINK_IMU_HZ;
+    }
+    return hz;
 }
 
 static void stream_push_sample(uint8_t seq)
@@ -505,8 +630,10 @@ static void stream_start(const char *rate_text)
     {
         m_imu_ok = accel_init();
     }
-    /* Le capteur ne descend pas sous 50 mesures par seconde ici. */
-    if (!m_imu_ok || !accel_set_output_rate_hz((uint16_t)((hz < 50u) ? 50u : hz)))
+    /* Le capteur ne descend pas sous 50 mesures par seconde ici, ni sous
+     * celle de la liaison vélo -> veste quand elle tourne. */
+    m_stream_hz = hz;
+    if (!m_imu_ok || !accel_set_output_rate_hz((uint16_t)imu_rate_needed()))
     {
         reply("ERR,IMU_UNAVAILABLE");
         return;
@@ -522,11 +649,14 @@ static void stream_start(const char *rate_text)
     m_stream_dropped = 0u;
     m_stream_read_fail = 0u;
 
-    (void)snprintf(line, sizeof(line), "IMU,ON,%lu,%lu",
-                   (unsigned long)hz, (unsigned long)m_stream_period_ticks);
+    /* Le dernier champ est l'heure du boîtier au départ : la mesure numéro
+     * n est prise vers départ + n périodes. */
+    NRF_RTC2->CC[1] = (NRF_RTC2->COUNTER + m_stream_period_ticks) & V3_RTC_COUNTER_MASK;
+    (void)snprintf(line, sizeof(line), "IMU,ON,%lu,%lu,%lu",
+                   (unsigned long)hz, (unsigned long)m_stream_period_ticks,
+                   (unsigned long)v3_time_now());
     reply(line);
 
-    NRF_RTC2->CC[1] = (NRF_RTC2->COUNTER + m_stream_period_ticks) & V3_RTC_COUNTER_MASK;
     NRF_RTC2->EVENTS_COMPARE[1] = 0u;
     NRF_RTC2->INTENSET = RTC_INTENSET_COMPARE1_Msk;
     m_stream_on = true;
@@ -542,6 +672,455 @@ static void stream_stop(void)
                    (unsigned long)m_stream_sent, (unsigned long)m_stream_dropped,
                    (unsigned long)m_stream_read_fail);
     reply(line);
+}
+
+
+/* ------------------------------------------------- liaison vélo -> veste */
+
+static void notify(const char *line)
+{
+    if (ble_nus_bridge_is_client_ready())
+    {
+        reply(line);
+    }
+}
+
+static void evt_type_text(uint8_t type, char *out, size_t size)
+{
+    out[0] = '\0';
+    if ((type & LINK_EVT_TEST) != 0u)  { (void)strncat(out, "TEST+", size - strlen(out) - 1u); }
+    if ((type & LINK_EVT_CHOC) != 0u)  { (void)strncat(out, "CHOC+", size - strlen(out) - 1u); }
+    if ((type & LINK_EVT_FREIN) != 0u) { (void)strncat(out, "FREIN+", size - strlen(out) - 1u); }
+    if (out[0] == '\0')
+    {
+        (void)strncat(out, "AUCUN+", size - 1u);
+    }
+    out[strlen(out) - 1u] = '\0';
+}
+
+static bool link_start(void)
+{
+    bool ok;
+
+    if (m_role == V3_ROLE_UNKNOWN)
+    {
+        return false;
+    }
+    if (link_esb_is_running())
+    {
+        return true;
+    }
+
+    m_link_seq = 0u;
+    link_detect_reset(&m_detect);
+    link_sync_reset(&m_sync);
+    m_link_up = false;
+    m_link_lost = 0u;
+    m_link_other = 0u;
+    m_link_read_fail = 0u;
+
+    ok = link_esb_start(m_role == V3_ROLE_MASTER);
+    if (ok && (m_role == V3_ROLE_SLAVE))
+    {
+        if (m_imu_ok)
+        {
+            (void)accel_set_output_rate_hz((uint16_t)imu_rate_needed());
+        }
+        NRF_RTC2->CC[2] = (NRF_RTC2->COUNTER + V3_LINK_PERIOD_TICKS) & V3_RTC_COUNTER_MASK;
+        NRF_RTC2->EVENTS_COMPARE[2] = 0u;
+        m_link_tick_done = m_link_tick;
+        NRF_RTC2->INTENSET = RTC_INTENSET_COMPARE2_Msk;
+    }
+    return ok;
+}
+
+static void link_stop(void)
+{
+    NRF_RTC2->INTENCLR = RTC_INTENCLR_COMPARE2_Msk;
+    link_esb_stop();
+    m_link_up = false;
+}
+
+/* Vélo : une mesure, détection, envoi. */
+static void link_slave_sample(void)
+{
+    accel_data_t acc;
+    gyro_data_t gyro;
+    link_data_t d;
+    uint8_t pkt[LINK_PKT_DATA_LEN];
+    uint8_t fired;
+    uint32_t t = v3_time_now();
+
+    if (!m_imu_ok || !accel_read(&acc) || !accel_read_gyro(&gyro))
+    {
+        m_link_read_fail++;
+        return;
+    }
+
+    d.acc_mg[0] = acc.x;  d.acc_mg[1] = acc.y;  d.acc_mg[2] = acc.z;
+    d.gyro_raw[0] = gyro.x; d.gyro_raw[1] = gyro.y; d.gyro_raw[2] = gyro.z;
+
+    fired = link_detect_step(&m_detect, &m_detect_cfg, t, d.acc_mg);
+    if (m_test_pending)
+    {
+        m_test_pending = false;
+        fired |= LINK_EVT_TEST;
+    }
+    if (fired != 0u)
+    {
+        char text[24];
+        char line[48];
+
+        m_evt_seq++;
+        m_evt_type = fired;
+        m_evt_t = t;
+        evt_type_text(fired, text, sizeof(text));
+        (void)snprintf(line, sizeof(line), "ESB,EVT,%s,%u", text, (unsigned)m_evt_seq);
+        notify(line);
+    }
+
+    d.seq = m_link_seq++;
+    d.slave_id = (uint16_t)(NRF_FICR->DEVICEADDR[0] & 0xFFFFu);
+    d.t_tx = 0u;
+    d.t_sample = t;
+    d.evt_seq = m_evt_seq;
+    d.evt_type = m_evt_type;
+    d.evt_t = m_evt_t;
+    link_pack(&d, pkt);
+    (void)link_esb_send(pkt, (uint8_t)sizeof(pkt));
+}
+
+/* Veste : un événement du vélo. Le tir n'est pas branché en version 3 : on
+ * bipe et on prévient la page. C'est ici que la logique de chute recevra
+ * cette donnée en plus de ses propres mesures. */
+static void link_master_event(const link_data_t *d, uint32_t t_rx)
+{
+    char text[24];
+    char line[64];
+
+    m_evt_count++;
+    if (m_sync.valid)
+    {
+        int32_t ticks = (int32_t)(t_rx - link_sync_to_master(&m_sync, d->evt_t));
+
+        m_last_latency_us = link_ticks_to_us(ticks);
+    }
+    else
+    {
+        m_last_latency_us = -1;
+    }
+
+    evt_type_text(d->evt_type, text, sizeof(text));
+    (void)snprintf(line, sizeof(line), "ESB,EVT,%s,%u,%ld,TIR_BLOQUE",
+                   text, (unsigned)d->evt_seq, (long)m_last_latency_us);
+    notify(line);
+    m_beep_pending |= d->evt_type;
+}
+
+static void link_master_service(void)
+{
+    uint8_t buf[LINK_ESB_MAX_LEN];
+    uint8_t len;
+    uint32_t t_rx;
+    link_data_t d;
+
+    while (link_esb_receive(buf, &len, &t_rx))
+    {
+        if (!link_unpack(buf, len, &d))
+        {
+            m_link_other++;
+            continue;
+        }
+        if ((m_lock_id != 0u) && (d.slave_id != m_lock_id))
+        {
+            m_link_other++;
+            continue;
+        }
+        if (d.slave_id != m_peer_id)
+        {
+            /* Autre vélo : on repart de zéro. */
+            m_peer_id = d.slave_id;
+            link_sync_reset(&m_sync);
+            m_have_evt_seq = false;
+            m_link_up = false;
+        }
+
+        if (!m_link_up)
+        {
+            char line[40];
+
+            m_link_up = true;
+            (void)snprintf(line, sizeof(line), "ESB,LINK,UP,%04X", (unsigned)d.slave_id);
+            notify(line);
+        }
+        else
+        {
+            m_link_lost += (uint8_t)(d.seq - m_last_seq - 1u);
+        }
+        m_last_seq = d.seq;
+        m_last_rx_t = t_rx;
+
+        (void)link_sync_add(&m_sync, t_rx, d.t_tx);
+
+        if (!m_have_evt_seq)
+        {
+            /* Premier paquet de ce vélo : son dernier événement est ancien. */
+            m_have_evt_seq = true;
+            m_last_evt_seq = d.evt_seq;
+        }
+        else if (d.evt_seq != m_last_evt_seq)
+        {
+            m_last_evt_seq = d.evt_seq;
+            /* À la reprise après une coupure, un événement trop vieux n'est
+             * plus d'actualité. */
+            if (!m_sync.valid ||
+                ((int32_t)(t_rx - link_sync_to_master(&m_sync, d.evt_t)) < (int32_t)V3_LINK_EVT_MAX_AGE_TICKS))
+            {
+                link_master_event(&d, t_rx);
+            }
+        }
+    }
+
+    if (m_link_up && ((v3_time_now() - m_last_rx_t) > V3_LINK_DOWN_TICKS))
+    {
+        m_link_up = false;
+        notify("ESB,LINK,DOWN");
+    }
+}
+
+static void link_beeps(void)
+{
+    uint8_t type = m_beep_pending;
+
+    if (type == 0u)
+    {
+        return;
+    }
+    m_beep_pending = 0u;
+    /* Essai : un bip aigu. Choc : deux bips. Freinage : un bip grave long. */
+    if ((type & LINK_EVT_TEST) != 0u)
+    {
+        pyro_buzzer_beep(3000u, 60u);
+    }
+    if ((type & LINK_EVT_CHOC) != 0u)
+    {
+        pyro_buzzer_beep(2500u, 40u);
+        nrf_delay_ms(40);
+        pyro_buzzer_beep(2500u, 40u);
+    }
+    if ((type & LINK_EVT_FREIN) != 0u)
+    {
+        pyro_buzzer_beep(1200u, 150u);
+    }
+}
+
+static void link_service(void)
+{
+    if (!link_esb_is_running())
+    {
+        if (m_link_wanted)
+        {
+            (void)link_start();
+        }
+        return;
+    }
+
+    if (m_role == V3_ROLE_SLAVE)
+    {
+        uint32_t tick = m_link_tick;
+
+        if (tick != m_link_tick_done)
+        {
+            m_link_tick_done = tick;
+            link_slave_sample();
+        }
+    }
+    else
+    {
+        link_master_service();
+        link_beeps();
+    }
+}
+
+static void link_status(void)
+{
+    link_esb_stats_t st;
+    char line[160];
+
+    link_esb_get_stats(&st);
+    if (m_role == V3_ROLE_SLAVE)
+    {
+        (void)snprintf(line, sizeof(line),
+                       "ESB,VELO,%s,acq=%lu,echecs=%lu,evt=%u,file=%lu,creneaux=%lu,refus=%lu,err=%lu,lect=%lu",
+                       link_esb_is_running() ? "ON" : "OFF",
+                       (unsigned long)st.tx_ok, (unsigned long)st.tx_fail, (unsigned)m_evt_seq,
+                       (unsigned long)st.queue_drop, (unsigned long)st.slots,
+                       (unsigned long)(st.blocked + st.canceled), (unsigned long)st.errors,
+                       (unsigned long)m_link_read_fail);
+    }
+    else
+    {
+        (void)snprintf(line, sizeof(line),
+                       "ESB,VESTE,%s,%s,velo=%04X,rx=%lu,perdus=%lu,evt=%lu,lat_us=%ld,ecart=%ld,derive_ppm=%ld,creneaux=%lu,refus=%lu,err=%lu,autres=%lu",
+                       link_esb_is_running() ? "ON" : "OFF", m_link_up ? "UP" : "DOWN",
+                       (unsigned)m_peer_id, (unsigned long)st.rx, (unsigned long)m_link_lost,
+                       (unsigned long)m_evt_count, (long)m_last_latency_us,
+                       (long)(m_sync.valid ? m_sync.offset : 0),
+                       (long)(m_sync.drift_valid ? m_sync.drift_ppm : 0),
+                       (unsigned long)st.slots, (unsigned long)(st.blocked + st.canceled),
+                       (unsigned long)st.errors, (unsigned long)m_link_other);
+    }
+    reply(line);
+}
+
+static bool parse_u16(const char *text, char end, uint16_t *out, const char **next)
+{
+    uint32_t v = 0u;
+    const char *p = text;
+
+    if ((*p < '0') || (*p > '9'))
+    {
+        return false;
+    }
+    while ((*p >= '0') && (*p <= '9'))
+    {
+        v = (v * 10u) + (uint32_t)(*p - '0');
+        if (v > 0xFFFFu)
+        {
+            return false;
+        }
+        p++;
+    }
+    if (*p != end)
+    {
+        return false;
+    }
+    *out = (uint16_t)v;
+    if (next != NULL)
+    {
+        *next = p + 1;
+    }
+    return true;
+}
+
+static bool handle_link_command(const char *cmd)
+{
+    char line[96];
+
+    if (strncmp(cmd, "ESB,", 4) != 0)
+    {
+        return false;
+    }
+    cmd += 4;
+
+    if (strcmp(cmd, "STATUS") == 0)
+    {
+        link_status();
+    }
+    else if (strcmp(cmd, "ON") == 0)
+    {
+        m_link_wanted = true;
+        reply(link_start() ? "ACK,ESB,ON" : "ERR,ESB_START");
+    }
+    else if (strcmp(cmd, "OFF") == 0)
+    {
+        m_link_wanted = false;
+        link_stop();
+        reply("ACK,ESB,OFF");
+    }
+    else if (strcmp(cmd, "TEST") == 0)
+    {
+        if ((m_role != V3_ROLE_SLAVE) || !link_esb_is_running())
+        {
+            reply("ERR,ESB_ROLE");
+        }
+        else
+        {
+            m_test_pending = true;
+            reply("ACK,ESB,TEST");
+        }
+    }
+    else if (strcmp(cmd, "SYNC") == 0)
+    {
+        /* Correspondance des horloges : heure veste maintenant, heure vélo
+         * au même instant, dérive. */
+        uint32_t now = v3_time_now();
+
+        if ((m_role != V3_ROLE_MASTER) || !m_sync.valid)
+        {
+            reply("ERR,ESB_SYNC");
+        }
+        else
+        {
+            (void)snprintf(line, sizeof(line), "SYNC,%lu,%lu,%ld",
+                           (unsigned long)now, (unsigned long)(now - (uint32_t)m_sync.offset),
+                           (long)(m_sync.drift_valid ? m_sync.drift_ppm : 0));
+            reply(line);
+        }
+    }
+    else if (strncmp(cmd, "LOCK,", 5) == 0)
+    {
+        uint16_t id = 0u;
+        const char *p = cmd + 5;
+        uint32_t v = 0u;
+        uint32_t n = 0u;
+
+        for (; (*p != '\0') && (n < 4u); p++, n++)
+        {
+            char c = *p;
+            uint32_t digit;
+
+            if ((c >= '0') && (c <= '9')) { digit = (uint32_t)(c - '0'); }
+            else if ((c >= 'A') && (c <= 'F')) { digit = (uint32_t)(c - 'A' + 10); }
+            else if ((c >= 'a') && (c <= 'f')) { digit = (uint32_t)(c - 'a' + 10); }
+            else { break; }
+            v = (v << 4) | digit;
+        }
+        if ((n == 0u) || (*p != '\0') || (m_role != V3_ROLE_MASTER))
+        {
+            reply("ERR,ESB_LOCK");
+        }
+        else
+        {
+            id = (uint16_t)v;
+            m_lock_id = id;
+            (void)snprintf(line, sizeof(line), "ACK,ESB,LOCK,%04X", (unsigned)id);
+            reply(line);
+        }
+    }
+    else if (strcmp(cmd, "CFG") == 0)
+    {
+        (void)snprintf(line, sizeof(line), "ESB,CFG,%u,%u,%u,%u",
+                       (unsigned)m_detect_cfg.choc_mg, (unsigned)m_detect_cfg.frein_mg,
+                       (unsigned)m_detect_cfg.frein_ms, (unsigned)m_detect_cfg.rearm_ms);
+        reply(line);
+    }
+    else if (strncmp(cmd, "CFG,", 4) == 0)
+    {
+        /* ESB,CFG,<choc mg>,<frein mg>,<frein ms>,<réarmement ms> (vélo) */
+        link_detect_cfg_t c;
+        const char *p = cmd + 4;
+
+        if (parse_u16(p, ',', &c.choc_mg, &p) && parse_u16(p, ',', &c.frein_mg, &p) &&
+            parse_u16(p, ',', &c.frein_ms, &p) && parse_u16(p, '\0', &c.rearm_ms, NULL) &&
+            (c.choc_mg >= 1000u) && (c.frein_mg >= 100u))
+        {
+            m_detect_cfg = c;
+            (void)snprintf(line, sizeof(line), "ACK,ESB,CFG,%u,%u,%u,%u",
+                           (unsigned)c.choc_mg, (unsigned)c.frein_mg,
+                           (unsigned)c.frein_ms, (unsigned)c.rearm_ms);
+            reply(line);
+        }
+        else
+        {
+            reply("ERR,ESB_CFG");
+        }
+    }
+    else
+    {
+        reply("ERR,UNKNOWN_CMD");
+    }
+    return true;
 }
 
 static void handle_command(const char *cmd)
@@ -582,6 +1161,18 @@ static void handle_command(const char *cmd)
     if (strcmp(cmd, "PING") == 0)
     {
         reply("PONG");
+        return;
+    }
+
+    if (strcmp(cmd, "TIME") == 0)
+    {
+        (void)snprintf(line, sizeof(line), "TIME,%lu", (unsigned long)v3_time_now());
+        reply(line);
+        return;
+    }
+
+    if (handle_link_command(cmd))
+    {
         return;
     }
 
@@ -637,6 +1228,9 @@ int main(void)
     ble_nus_bridge_init();
     tick_start();
 
+    /* La liaison démarre seule dès que le rôle est connu. */
+    m_link_wanted = (m_role != V3_ROLE_UNKNOWN);
+
     while (true)
     {
         uint32_t now = m_ticks;
@@ -658,6 +1252,7 @@ int main(void)
         }
 
         stream_service();
+        link_service();
 
         (void)sd_app_evt_wait();
     }

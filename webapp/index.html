@@ -249,6 +249,26 @@
     L'affichage s'arrête à la déconnexion.</div>
 </div>
 
+<div class="card" id="linkCard" style="display:none">
+  <h2>Liaison vélo → veste</h2>
+  <div class="note">Radio directe entre les deux boîtiers (ESB Nordic), en plus du Bluetooth.
+    Le vélo envoie 100 fois par seconde ses mesures et ses événements ; la veste les reçoit,
+    recale les deux horloges et bipe à chaque événement. <b>Le tir reste bloqué.</b></div>
+  <dl class="kv" style="margin-top:8px">
+    <dt>Liaison</dt><dd id="lkState">—</dd>
+    <dt>Paquets</dt><dd id="lkPackets">—</dd>
+    <dt>Horloges</dt><dd id="lkClock">—</dd>
+    <dt>Radio</dt><dd id="lkRadio">—</dd>
+  </dl>
+  <div class="row" style="margin-top:10px">
+    <button id="btnLinkTest" class="primary" disabled>Envoyer un événement d'essai</button>
+    <button id="btnLinkOn" disabled>Activer</button>
+    <button id="btnLinkOff" disabled>Couper</button>
+  </div>
+  <div class="note" id="lkHint"></div>
+  <div class="kv" id="lkEvents" style="margin-top:8px"></div>
+</div>
+
 <div class="card">
   <h2>Paramètres</h2>
   <div class="row">
@@ -433,6 +453,7 @@ function setState(state, label) {
   $("btnConnect").disabled = on || state === "connecting";
   renderMigration();
   renderImu();
+  renderLink();
 }
 
 function handleLine(text) {
@@ -448,6 +469,11 @@ function handleLine(text) {
   }
   if (text.startsWith("LOG,SLOT,") || text === "LOG,END") {
     handleLogListLine(text);
+    return;
+  }
+  // Liaison vélo -> veste : état interrogé en silence
+  if (text.startsWith("ESB,VESTE,") || text.startsWith("ESB,VELO,")) {
+    linkOnStatus(text);
     return;
   }
   const cls = text.startsWith("ACK") ? "rx ack" : text.startsWith("ERR") ? "rx err" : "rx";
@@ -470,6 +496,7 @@ function handleLine(text) {
     else $("stCadence").textContent = "maximum (réglable à partir du fw v13)";
     migNoteIdentity();
     renderImu();
+    renderLink();
   }
   else if (text.startsWith("IMU,ON,")) {
     const p = text.split(",");
@@ -482,6 +509,8 @@ function handleLine(text) {
     imuScheduleDraw();
   }
   else if (text.startsWith("IMU,OFF")) { imu.running = false; renderImu(); }
+  else if (text.startsWith("ESB,EVT,")) linkOnEvent(text);
+  else if (text.startsWith("ESB,LINK,") || text.startsWith("ACK,ESB,")) send("ESB,STATUS", true);
   else if (text === "ERR,IMU_UNAVAILABLE") {
     imu.running = false;
     imu.error = "Le capteur de ce boîtier ne répond pas.";
@@ -530,8 +559,10 @@ function onDisconnected() {
   device = null; rxChar = null; rxBuffer = ""; fwVersion = 0; boxRole = "";
   imu.running = false; imu.error = "";
   imuReset();
+  linkReset();
   renderMigration();
   renderImu();
+  renderLink();
 }
 
 async function connect() {
@@ -562,11 +593,11 @@ async function connect() {
  * Fragments de 20 octets max (MTU BLE 23 par défaut, pas de long-write NUS) ;
  * le firmware réassemble jusqu'au \n. */
 let sendQueue = Promise.resolve();
-function send(cmd) {
+function send(cmd, quiet = false) {
   if (!rxChar) return Promise.resolve();
   sendQueue = sendQueue.then(async () => {
     if (!rxChar) return;
-    log(`> ${cmd}`, "tx");
+    if (!quiet) log(`> ${cmd}`, "tx");
     try {
       const bytes = new TextEncoder().encode(cmd + "\n");
       for (let off = 0; off < bytes.length; off += 20) {
@@ -1364,6 +1395,95 @@ $("btnImuStart").onclick = () => { imu.error = ""; send(`IMU,START,${$("selImuRa
 $("btnImuStop").onclick = () => send("IMU,STOP");
 if (typeof window !== "undefined") window.addEventListener("resize", imuScheduleDraw);
 renderImu();
+
+// --- Liaison vélo -> veste (version 3, firmware 303 et plus) ---
+// Le boîtier répond à ESB,STATUS par une ligne ESB,VESTE,... (maître) ou ESB,VELO,... (slave),
+// interrogée en silence toutes les 2 s. Les événements arrivent seuls : ESB,EVT,... et ESB,LINK,...
+const LINK_MIN_FW = 303;
+const LINK_POLL_MS = 2000;
+const link = { status: null, prevRx: null, prevAt: 0, rate: null, events: [], timer: null };
+
+function linkParse(text) {
+  const p = text.split(",");
+  const kv = {};
+  p.slice(2).forEach(f => { const i = f.indexOf("="); if (i > 0) kv[f.slice(0, i)] = f.slice(i + 1); });
+  const role = p[1];
+  return { role, on: p[2] === "ON", up: role === "VESTE" ? p[3] === "UP" : null, kv };
+}
+
+function linkOnStatus(text) {
+  const st = linkParse(text);
+  const now = Date.now();
+  const count = parseInt(st.kv[st.role === "VESTE" ? "rx" : "acq"], 10) || 0;
+  if (link.prevRx !== null && now > link.prevAt && count >= link.prevRx)
+    link.rate = (count - link.prevRx) * 1000 / (now - link.prevAt);
+  link.prevRx = count; link.prevAt = now;
+  link.status = st;
+  renderLink();
+}
+
+function linkOnEvent(text) {
+  // Veste : ESB,EVT,<type>,<n>,<latence us>,TIR_BLOQUE — Vélo : ESB,EVT,<type>,<n>
+  const p = text.split(",");
+  const lat = p.length > 4 ? parseInt(p[4], 10) : NaN;
+  link.events.unshift({ at: new Date(), type: p[2], n: p[3], lat });
+  link.events = link.events.slice(0, 8);
+  renderLink();
+}
+
+function linkFmtMs(us) { return (us / 1000).toFixed(1).replace(".", ",") + " ms"; }
+
+function renderLink() {
+  const show = isV3Box() && fwVersion >= LINK_MIN_FW;
+  $("linkCard").style.display = show ? "" : "none";
+  const st = link.status;
+  const master = boxRole === "MAITRE";
+  $("btnLinkTest").disabled = !show || master || !(st && st.on);
+  $("btnLinkOn").disabled = !show || !!(st && st.on);
+  $("btnLinkOff").disabled = !show || !(st && st.on);
+  if (show && !link.timer) {
+    link.timer = setInterval(() => { if (isV3Box() && fwVersion >= LINK_MIN_FW) send("ESB,STATUS", true); }, LINK_POLL_MS);
+    send("ESB,STATUS", true);
+  } else if (!show && link.timer) {
+    clearInterval(link.timer); link.timer = null;
+  }
+  if (!show) return;
+  const rate = link.rate === null ? "" : ` — ${Math.round(link.rate)} par seconde`;
+  if (!st) {
+    ["lkState", "lkPackets", "lkClock", "lkRadio"].forEach(id => $(id).textContent = "…");
+  } else if (st.role === "VESTE") {
+    $("lkState").textContent = !st.on ? "coupée" : st.up ? `vélo ${st.kv.velo} reçu` : "en attente du vélo";
+    const rx = parseInt(st.kv.rx, 10) || 0, lost = parseInt(st.kv.perdus, 10) || 0;
+    const pct = rx + lost > 0 ? (100 * lost / (rx + lost)).toFixed(1).replace(".", ",") : "0";
+    $("lkPackets").textContent = `${rx} reçus, ${lost} perdus (${pct} %)${rate}`;
+    const ofs = parseInt(st.kv.ecart, 10) || 0, drift = parseInt(st.kv.derive_ppm, 10) || 0;
+    $("lkClock").textContent = st.up || ofs ? `écart ${(ofs / 32768).toFixed(3).replace(".", ",")} s, dérive ${drift} millionièmes` : "—";
+    $("lkRadio").textContent = `${st.kv.creneaux} créneaux, ${st.kv.refus} refus, ${st.kv.err} erreurs`;
+    $("lkHint").textContent = "Pour un essai : connecter le vélo dans un autre onglet et cliquer « Envoyer un événement d'essai » ; la veste bipe.";
+  } else {
+    $("lkState").textContent = !st.on ? "coupée" : "émission vers la veste";
+    $("lkPackets").textContent = `${st.kv.acq} acquittés par la veste, ${st.kv.echecs} sans réponse${rate}`;
+    $("lkClock").textContent = "lue sur la veste";
+    $("lkRadio").textContent = `${st.kv.creneaux} créneaux, ${st.kv.refus} refus, ${st.kv.err} erreurs, ${st.kv.lect} lectures ratées`;
+    $("lkHint").textContent = "Sans veste à portée, tous les paquets restent sans réponse.";
+  }
+  $("lkEvents").replaceChildren();
+  link.events.forEach(e => {
+    const dt = document.createElement("dt"), dd = document.createElement("dd");
+    dt.textContent = e.at.toLocaleTimeString();
+    dd.textContent = `${e.type} n° ${e.n}` + (isNaN(e.lat) ? "" : e.lat < 0 ? " — délai inconnu" : ` — reçu ${linkFmtMs(e.lat)} après`);
+    $("lkEvents").append(dt, dd);
+  });
+}
+
+function linkReset() {
+  link.status = null; link.prevRx = null; link.rate = null; link.events = [];
+}
+
+$("btnLinkTest").onclick = () => send("ESB,TEST");
+$("btnLinkOn").onclick = () => send("ESB,ON").then(() => send("ESB,STATUS", true));
+$("btnLinkOff").onclick = () => send("ESB,OFF").then(() => send("ESB,STATUS", true));
+renderLink();
 
 async function dfuUpload(pkg, server) {
   const service = await server.getPrimaryService(DFU_SERVICE);

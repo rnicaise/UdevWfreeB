@@ -285,6 +285,9 @@ set(PROJECT_SOURCES
 if(UWB_V3)
     list(APPEND PROJECT_SOURCES
         ${CMAKE_SOURCE_DIR}/src/v3/main_v3.c
+        ${CMAKE_SOURCE_DIR}/src/v3/link_esb.c
+        ${CMAKE_SOURCE_DIR}/src/v3/link_proto.c
+        ${CMAKE_SOURCE_DIR}/src/v3/esb/nrf_esb.c
         ${CMAKE_SOURCE_DIR}/src/accel/accel.c
     )
 elseif(UWB_BLE_GATT_STANDALONE)

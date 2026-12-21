@@ -24,6 +24,7 @@ node "$here/portal_imu_smoke.js" "$work/portal.js" "$work/frame.txt"
 node "$here/portal_mig_smoke.js" "$work/portal.js" "$repo/build/dfu_packages"
 node "$here/portal_smoke.js" "$work/portal.js"
 node "$here/portal_vest_smoke.js" "$work/portal.js"
+node "$here/portal_link_smoke.js" "$work/portal.js"
 
 # --- Logique de chute (src/common/fall_detect.c) ------------------------------
 sed -n '/^static int vest_axis_code/,/^}/p' "$repo/src/initiator/main_initiator.c" > "$work/vest_axis.inc"
@@ -31,3 +32,8 @@ sed -n '/if ((strncmp(cmd, "VEST,ARM,1,", 11) == 0)/,/^    }$/p' "$repo/src/init
 cc -Wall -Wextra -I "$repo/src/common" -I "$work" -o "$work/test_fall_detect" \
   "$here/test_fall_detect.c" "$repo/src/common/fall_detect.c" -lm
 "$work/test_fall_detect"
+
+# --- Liaison vélo -> veste (src/v3/link_proto.c) ------------------------------
+cc -Wall -Wextra -I "$repo/src/v3" -o "$work/test_link_proto" \
+  "$here/test_link_proto.c" "$repo/src/v3/link_proto.c" -lm
+"$work/test_link_proto"

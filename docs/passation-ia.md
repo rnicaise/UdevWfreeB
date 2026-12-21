@@ -16,9 +16,12 @@ la suite. Il se suffit à lui-même. Le détail du plan est dans
   **sans UWB**, pour collecter des mesures et fiabiliser les algorithmes de
   chute. Chaque boîtier se connecte directement en Bluetooth depuis Chrome.
 - **Où on en est** : la version 3 tourne sur un boîtier maître réel, migré sans
-  sonde par le portail. Il envoie les mesures de son capteur en direct. La
-  logique de chute n'est pas encore dans la version 3. Rien n'est publié, rien
-  n'est envoyé sur GitHub.
+  sonde par le portail. Il envoie les mesures de son capteur en direct. Le
+  firmware 303 ajoute une liaison radio directe vélo → veste en ESB
+  ([liaison-velo-veste-esb.md](liaison-velo-veste-esb.md)) : installé sur le
+  maître, pas encore essayé avec le slave. La logique de chute n'est pas encore
+  dans la version 3. Branche `version-3` et étiquette envoyées sur GitHub le
+  2026-12-21 ; portail non publié.
 - **Prochaine action** : voir la section 9.
 
 ## 2. Travailler avec Romain
@@ -31,9 +34,10 @@ la suite. Il se suffit à lui-même. Le détail du plan est dans
   relayé »).
 - **Pas de soudure sur les cartes.** Tout passe par le Bluetooth ou par le
   connecteur de programmation.
-- Demander avant : envoyer sur GitHub, publier le portail, effacer quoi que ce
-  soit, écrire dans un boîtier qu'il n'a pas désigné. Les commits locaux sont
-  acceptés.
+- Depuis le 2026-12-21, Romain laisse faire sans demander : envoyer sur
+  GitHub, publier le portail, mettre à jour les boîtiers. Demander encore
+  avant ce qui est risqué et sans retour : effacer, écrire à la sonde dans un
+  boîtier qu'il n'a pas désigné, tout ce qui touche la sortie de tir.
 - Il n'a pas toujours la sonde J-Link. Le 2026-12-21 il a utilisé un
   Raspberry Pi Pico 2 W comme sonde (voir 7.4).
 
@@ -88,8 +92,8 @@ Relevé par Bluetooth depuis le Mac le 2026-12-21.
 
 | Boîtier | État | Source |
 |---|---|---|
-| Maître de la paire en cours (carte `12fb3789`, nom Bluetooth `MAITRE 6358`) | Version 3, **firmware 302**, bootloader `TIR_DFU` | Lu directement |
-| Slave de la même paire | **Inconnu.** Vu en gamme UWB v14 à midi. Romain a dit « migration faite », mais aucun `SLAVE xxxx` n'a été vu depuis : éteint, ou connecté à son Chrome au moment des relevés. | Non confirmé |
+| Maître de la paire en cours (carte `12fb3789`, nom Bluetooth `MAITRE 6358`) | Version 3, **firmware 303**, bootloader `TIR_DFU` | Lu directement (14 h 25) |
+| Slave de la même paire | **Inconnu.** Romain le dit en 302. Pas vu en Bluetooth à 14 h 25 (éteint, ou connecté à son Chrome). | Non confirmé |
 | Paire du 15 octobre | Maître avec bootloader `TIR_DFU`, firmware UWB v1 ou v2 ; slave en v11 ou plus | Historique, non relu |
 | Boîtiers d'autres utilisateurs | Nombre et état inconnus. Ils devront être migrés. | — |
 
@@ -104,9 +108,8 @@ Première chose à faire en reprenant : relire l'état du slave (section 7.3).
 
 - Branche de travail : **`version-3`**.
 - Étiquette `gamme-uwb-2026-12-21` : dernier état de la gamme UWB.
-- `origin/feature/ota-basic-uwb` est resté au 31 août. **Tous les commits
-  depuis sont locaux.** Romain n'a pas encore répondu à la question « j'envoie
-  sur GitHub ? ».
+- Branche `version-3` et étiquette `gamme-uwb-2026-12-21` envoyées sur
+  `origin` (GitHub `rnicaise/UdevWfreeB`) le 2026-12-21.
 - Hors git, sur ce Mac seulement :
   - `build/` : tous les paquets firmware, les bootloaders compilés, les
     sauvegardes ;
@@ -130,7 +133,7 @@ Première chose à faire en reprenant : relire l'état du slave (section 7.3).
 | [tools/host_tests/run.sh](../tools/host_tests/run.sh) | Tous les tests sans boîtier |
 | [src/initiator/main_initiator.c](../src/initiator/main_initiator.c), [src/responder/main_responder.c](../src/responder/main_responder.c) | Gamme UWB (figée) |
 
-### 6.3 Ce que fait le firmware version 3 (302)
+### 6.3 Ce que fait le firmware version 3 (302, et 303 pour la liaison ESB)
 
 - **Sécurité** : la sortie de tir P1.9 est mise à l'état bas à la première
   instruction et n'est jamais activée.
@@ -151,7 +154,8 @@ Première chose à faire en reprenant : relire l'état du slave (section 7.3).
 | `DIAG,STATUS` | `DIAG,UWB=<état>,IMU=<OK ou FAIL>,RESET=<cause du dernier démarrage>` |
 | `PING` | `PONG` |
 | `BOOT,DFU` | `ACK,BOOT_DFU`, puis passage en mode mise à jour |
-| `IMU,START,<25, 50, 100 ou 200>` | `IMU,ON,<cadence>,<période>`, puis une ligne par mesure |
+| `IMU,START,<25, 50, 100 ou 200>` | `IMU,ON,<cadence>,<période>,<heure de départ>` (le dernier champ depuis 303), puis une ligne par mesure |
+| `TIME`, `ESB,...` (303) | Heure du boîtier, liaison vélo → veste : voir [liaison-velo-veste-esb.md](liaison-velo-veste-esb.md) |
 | `IMU,STOP` | `IMU,OFF,<périodes>,<lues>,<envoyées>,<abandonnées>,<lectures ratées>` |
 | autre | `ERR,UNKNOWN_CMD`, sans déconnexion ni redémarrage |
 
@@ -188,7 +192,7 @@ DFU_SD_REQ=0x102 tools/dfu/make_dfu_package.sh build/version3_debug/version3.hex
   secrets/dfu_private.pem build/dfu_packages/version3_v303.zip 303
 ```
 
-Prochain numéro libre : **303**. Chaque paquet prend un numéro supérieur au
+Prochain numéro libre : **304**. Chaque paquet prend un numéro supérieur au
 précédent.
 
 ### 7.2 Mettre à jour un boîtier version 3 depuis le Mac
@@ -299,8 +303,9 @@ Faits de sécurité établis en lisant le code et les firmwares compilés :
 
 Dans l'ordre proposé :
 
-1. **Slave de la paire en cours** : relire son état, le passer en 302, vérifier
-   un bip et le nom `SLAVE xxxx`.
+1. **Slave de la paire en cours** : le passer en 303, vérifier un bip et le
+   nom `SLAVE xxxx`, puis essayer la liaison vélo → veste
+   ([liaison-velo-veste-esb.md](liaison-velo-veste-esb.md), section 6).
 2. **Essayer la carte « Mesures en direct » dans Chrome**, sur Mac puis sur
    Android, avec les deux boîtiers. Noter les pertes affichées.
 3. **Relever le sens du capteur** dans chaque boîtier avec cette carte (quel
@@ -324,7 +329,6 @@ Dans l'ordre proposé :
 
 Questions posées à Romain, sans réponse à ce jour :
 
-- Envoyer les commits et l'étiquette sur GitHub ?
 - Corriger l'impulsion sur la sortie de tir dans la gamme UWB (firmware maître
   v4) ?
 - Numéros 300 à 399 pour la version 3 : choisis sans validation explicite.
