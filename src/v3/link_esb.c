@@ -136,13 +136,25 @@ static void esb_event_handler(nrf_esb_evt_t const *evt)
             break;
 
         case NRF_ESB_EVENT_TX_FAILED:
-            /* Veste absente ou hors de portée : le paquet est abandonné, le
-             * suivant porte de toute façon le dernier événement. */
+            /* Pas d'accusé : la veste est souvent entre deux créneaux
+             * d'écoute (Bluetooth). Le paquet est relancé tout de suite, pour
+             * passer dès qu'elle écoute à nouveau, au lieu d'attendre la
+             * mesure suivante 10 ms plus tard. Il n'est abandonné que si un
+             * paquet plus récent attend : celui-ci porte de toute façon le
+             * dernier événement. */
             (void)nrf_esb_flush_tx();
             if (m_tx_inflight)
             {
-                m_stats.tx_fail++;
-                tx_pop();
+                if ((uint8_t)(m_txq_head - m_txq_tail) > 1u)
+                {
+                    m_stats.tx_fail++;
+                    tx_pop();
+                }
+                else
+                {
+                    m_stats.tx_retry++;
+                    m_tx_inflight = false;
+                }
             }
             break;
 

@@ -992,12 +992,12 @@ static void link_status(void)
     if (m_role == V3_ROLE_SLAVE)
     {
         (void)snprintf(line, sizeof(line),
-                       "ESB,VELO,%s,acq=%lu,echecs=%lu,evt=%u,file=%lu,creneaux=%lu,refus=%lu,err=%lu,lect=%lu",
+                       "ESB,VELO,%s,acq=%lu,echecs=%lu,evt=%u,file=%lu,creneaux=%lu,refus=%lu,err=%lu,lect=%lu,relances=%lu",
                        link_esb_is_running() ? "ON" : "OFF",
                        (unsigned long)st.tx_ok, (unsigned long)st.tx_fail, (unsigned)m_evt_seq,
                        (unsigned long)st.queue_drop, (unsigned long)st.slots,
                        (unsigned long)(st.blocked + st.canceled), (unsigned long)st.errors,
-                       (unsigned long)m_link_read_fail);
+                       (unsigned long)m_link_read_fail, (unsigned long)st.tx_retry);
     }
     else
     {

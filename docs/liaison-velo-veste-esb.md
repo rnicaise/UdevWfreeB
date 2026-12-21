@@ -160,6 +160,20 @@ perdus). Les valeurs sont les mêmes des deux côtés, et chaque événement tom
 sur le même numéro de paquet côté vélo et côté veste. Délais des 5 événements :
 3,3 à 9,8 ms.
 
+Firmware 310 (vélo seulement) : un paquet sans accusé est relancé tout de
+suite au lieu d'être jeté ; il n'est abandonné que si une mesure plus récente
+attend. Mesure sur 40 événements d'essai, les deux boîtiers connectés au Mac :
+
+| | 309 | 310 |
+|---|---|---|
+| Paquets abandonnés par le vélo | 14 % | **environ 1 %** (58 sur 5 079) |
+| Paquets perdus vus par la veste | 14 % | **environ 1,5 %** |
+| Délai des événements | 1,8 à 11,4 ms (médiane 6,0) | 2,2 à 11,2 ms (médiane 6,8) |
+
+Des délais de 18 à 21 ms ont été vus dans Chrome en 309 (deux paquets jetés de
+suite) ; ils ne sont pas reproduits avec le Mac, et pas vérifiés en 310 dans
+Chrome. Nouveau champ `relances=` dans `ESB,VELO`.
+
 Pas mesuré :
 
 - pertes et délai **sans** connexion Bluetooth (cas d'usage réel, sûrement

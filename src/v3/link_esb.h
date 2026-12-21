@@ -25,7 +25,8 @@ typedef struct
     uint32_t blocked;       /* demandes refusées (Bluetooth prioritaire) */
     uint32_t canceled;
     uint32_t tx_ok;         /* vélo : paquets acquittés par la veste */
-    uint32_t tx_fail;       /* vélo : paquets abandonnés sans accusé */
+    uint32_t tx_fail;       /* vélo : paquets abandonnés sans accusé (un plus récent attendait) */
+    uint32_t tx_retry;      /* vélo : relances d'un paquet resté sans accusé */
     uint32_t rx;            /* veste : paquets reçus */
     uint32_t queue_drop;    /* file pleine */
     uint32_t errors;        /* incidents du SoftDevice ou de l'ESB */
