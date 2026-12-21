@@ -1,6 +1,9 @@
 # Feuille de route — version 3 (sans UWB)
 
-Document de travail, ouvert le 2026-12-21. État au soir du 2026-12-21 : la
+Document de travail, ouvert le 2026-12-21. Pour reprendre le projet sans
+contexte, lire d'abord [passation-ia.md](passation-ia.md).
+
+État au soir du 2026-12-21 : la
 version 3 tourne sur un boîtier maître (firmware 302), migré par le portail en
 suivant la carte de migration ; les mesures du capteur s'affichent en direct
 (lot 3). Le slave de cette paire n'a pas été relu depuis. Rien n'est publié.
@@ -310,10 +313,12 @@ Encore ouvertes :
   branche `feature/ota-basic-uwb`, étiquette `gamme-uwb-2026-12-21`. La
   version 3 se développe sur la branche `version-3`.
 - Cet état se compile (slave et maître, aucun avertissement, vérifié le
-  2026-12-21 dans un dossier séparé). **Il n'a jamais tourné sur un boîtier.**
+  2026-12-21 dans un dossier séparé). Le slave v14 a démarré sur un boîtier ;
+  le maître v3 n'a jamais tourné.
 - La réécriture de la logique de chute (`src/common/fall_detect.c`, les trois
-  nouvelles règles) est donc compilée mais **jamais testée**. Son calcul ne
-  dépend pas de l'UWB : il sera repris au lot 5, après validation.
+  nouvelles règles) passe son test sur le Mac (`tools/host_tests/run.sh`,
+  mouvements simulés). **Jamais essayée sur un boîtier ni sur des mesures
+  réelles.** Son calcul ne dépend pas de l'UWB : il sera repris au lot 5.
 - Les paquets v14 (slave) et v3 (maître) contiennent encore l'ancienne logique
   de chute. **Ils ne sont pas dans git** (dossier `build/` exclu) et on ne peut
   plus les reconstruire à l'identique : le code enregistré contient des

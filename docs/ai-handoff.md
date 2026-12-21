@@ -1,5 +1,8 @@
 # AI Handoff - UWB Ranging Variants
 
+> **Outdated (June 2026).** Read [passation-ia.md](passation-ia.md) first: it
+> describes the current state (version 3 without UWB, December 2026).
+
 This repository builds firmware for DWM3001CDK-based UWB ranging boxes and an Android USB receiver app.
 
 The important current rule is: do not rely on runtime accelerometer auto-detection for field boxes. Build deterministic variants instead.
