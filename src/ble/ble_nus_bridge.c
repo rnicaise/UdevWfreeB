@@ -365,6 +365,17 @@ void ble_nus_bridge_send_line(const char *line)
     (void)ble_nus_data_send(&m_nus, &newline, &newline_len, m_conn_handle);
 }
 
+bool ble_nus_bridge_send_packet(const uint8_t *data, uint16_t len)
+{
+    if ((data == NULL) || (len == 0u) || (len > m_ble_nus_max_data_len) ||
+        (m_conn_handle == BLE_CONN_HANDLE_INVALID) || !m_notifications_enabled)
+    {
+        return false;
+    }
+
+    return ble_nus_data_send(&m_nus, (uint8_t *)data, &len, m_conn_handle) == NRF_SUCCESS;
+}
+
 bool ble_nus_bridge_send_line_wait(const char *line)
 {
     static const uint8_t newline = '\n';

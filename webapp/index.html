@@ -79,6 +79,16 @@
   .steps > li.done .state { color: var(--ok); }
   .steps > li.blocked .state { color: var(--err); }
   #migDone { display: none; border-top: 1px solid var(--border); padding-top: 10px; color: var(--ok); }
+  .chart { margin-top: 12px; }
+  .chart-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font-size: 13px; margin-bottom: 4px; }
+  .chart-title { color: var(--muted); }
+  .legend { display: inline-flex; gap: 12px; font-family: ui-monospace, monospace; }
+  .legend i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 5px; }
+  .legend b { display: inline-block; min-width: 6ch; text-align: right; font-weight: normal; }
+  .chart canvas {
+    display: block; width: 100%; height: 160px; background: #0a0e12;
+    border: 1px solid var(--border); border-radius: 7px;
+  }
 </style>
 </head>
 <body>
@@ -196,6 +206,47 @@
   <div class="row" style="margin-top:10px">
     <button id="btnRefresh" disabled>Lire l'état</button>
   </div>
+</div>
+
+<div class="card" id="imuCard" style="display:none">
+  <h2>Mesures en direct</h2>
+  <div class="row">
+    <label for="selImuRate">Cadence</label>
+    <select id="selImuRate">
+      <option value="25">25 mesures/s</option>
+      <option value="50" selected>50 mesures/s</option>
+      <option value="100">100 mesures/s</option>
+      <option value="200">200 mesures/s</option>
+    </select>
+    <button id="btnImuStart" class="primary" disabled>Afficher</button>
+    <button id="btnImuStop" disabled>Arrêter</button>
+  </div>
+  <div class="note" id="imuStatus"></div>
+  <div class="chart">
+    <div class="chart-head">
+      <span class="chart-title">Accélération (g)</span>
+      <span class="legend">
+        <span><i style="background:#4da3ff"></i>X <b id="imuAx">—</b></span>
+        <span><i style="background:#f0883e"></i>Y <b id="imuAy">—</b></span>
+        <span><i style="background:#c297ff"></i>Z <b id="imuAz">—</b></span>
+      </span>
+    </div>
+    <canvas id="imuAccCanvas"></canvas>
+  </div>
+  <div class="chart">
+    <div class="chart-head">
+      <span class="chart-title">Rotation (°/s)</span>
+      <span class="legend">
+        <span><i style="background:#4da3ff"></i>X <b id="imuGx">—</b></span>
+        <span><i style="background:#f0883e"></i>Y <b id="imuGy">—</b></span>
+        <span><i style="background:#c297ff"></i>Z <b id="imuGz">—</b></span>
+      </span>
+    </div>
+    <canvas id="imuGyroCanvas"></canvas>
+  </div>
+  <div class="note">Capteur du boîtier connecté, 10 dernières secondes. Boîtier immobile, l'axe qui
+    affiche environ 1 g (ou −1 g) est celui de la verticale. Les mesures ne sont pas enregistrées.
+    L'affichage s'arrête à la déconnexion.</div>
 </div>
 
 <div class="card">
@@ -381,9 +432,15 @@ function setState(state, label) {
   connectedButtons.forEach(id => $(id).disabled = !on);
   $("btnConnect").disabled = on || state === "connecting";
   renderMigration();
+  renderImu();
 }
 
 function handleLine(text) {
+  // Mesures en direct : une trame par mesure (haute fréquence, pas de console)
+  if (text[0] === "#") {
+    imuFrame(text);
+    return;
+  }
   // Boîte noire : lignes de données brutes (haute fréquence, pas de console)
   if (logRead.active && (text.startsWith("L,") || text.startsWith("LOG,BEGIN") || text.startsWith("LOG,END"))) {
     handleLogLine(text);
@@ -412,6 +469,23 @@ function handleLine(text) {
     else if (fwVersion >= 13) send("CFG,GET_CADENCE");
     else $("stCadence").textContent = "maximum (réglable à partir du fw v13)";
     migNoteIdentity();
+    renderImu();
+  }
+  else if (text.startsWith("IMU,ON,")) {
+    const p = text.split(",");
+    imu.hz = parseInt(p[2], 10) || 0;
+    imu.period = (parseInt(p[3], 10) || 0) / 32768; // période réelle, en battements de l'horloge du boîtier
+    imuReset();
+    imu.error = "";
+    imu.running = imu.period > 0;
+    renderImu();
+    imuScheduleDraw();
+  }
+  else if (text.startsWith("IMU,OFF")) { imu.running = false; renderImu(); }
+  else if (text === "ERR,IMU_UNAVAILABLE") {
+    imu.running = false;
+    imu.error = "Le capteur de ce boîtier ne répond pas.";
+    renderImu();
   }
   else if (text === "ACK,RESP_DFU_FORWARD_ARMED") { mig.orderSent = true; renderMigration(); }
   else if (text.startsWith("CADENCE,"))    showCadence(parseInt(text.slice(8), 10));
@@ -454,7 +528,10 @@ function onDisconnected() {
   setState("", "Déconnecté");
   log("Boîtier déconnecté (retour en mode UWB si commande envoyée)", "sys");
   device = null; rxChar = null; rxBuffer = ""; fwVersion = 0; boxRole = "";
+  imu.running = false; imu.error = "";
+  imuReset();
   renderMigration();
+  renderImu();
 }
 
 async function connect() {
@@ -1123,6 +1200,170 @@ $("btnMigReset").onclick = () => {
 };
 ["migChkCharge", "migChkPower", "migChkMaster"].forEach(id => { $(id).onchange = renderMigration; });
 renderMigration();
+
+// --- Mesures en direct (version 3, firmware 302 et plus) ---
+// Le boîtier envoie une trame par mesure : « # » puis 13 octets en base64, soit le numéro
+// de la période (8 bits), ax ay az en mg et gx gy gz bruts (entiers 16 bits signés).
+const IMU_MIN_FW = 302;
+const IMU_WINDOW_S = 10;
+const IMU_GYRO_DPS_PER_LSB = 500 / 32768; // capteur réglé sur ±500 °/s
+const IMU_COLORS = ["#4da3ff", "#f0883e", "#c297ff"];
+const IMU_ACC_SCALES = [1.5, 2, 4, 8];
+const IMU_GYRO_SCALES = [50, 100, 250, 500];
+const imu = { running: false, hz: 0, period: 0, tick: 0, lastSeq: null, received: 0, samples: [], drawPending: false, error: "" };
+
+function imuFmt(v, digits) {
+  const s = v.toFixed(digits);
+  return (parseFloat(s) === 0 ? s.replace("-", "") : s).replace(".", ",").replace("-", "−");
+}
+
+function imuReset() {
+  imu.tick = 0; imu.lastSeq = null; imu.received = 0; imu.samples = [];
+}
+
+function imuFrame(text) {
+  if (!imu.running || text.length !== 19) return;
+  let raw;
+  try { raw = atob(text.slice(1)); } catch (e) { return; }
+  if (raw.length !== 13) return;
+  // Le numéro avance d'une unité par période : un saut signale des mesures perdues.
+  const seq = raw.charCodeAt(0);
+  if (imu.lastSeq !== null) imu.tick += ((seq - imu.lastSeq + 256) % 256) || 256;
+  imu.lastSeq = seq;
+  const i16 = k => {
+    const u = raw.charCodeAt(1 + 2 * k) | (raw.charCodeAt(2 + 2 * k) << 8);
+    return u > 32767 ? u - 65536 : u;
+  };
+  const t = imu.tick * imu.period;
+  imu.samples.push({ t, v: [i16(0) / 1000, i16(1) / 1000, i16(2) / 1000,
+    i16(3) * IMU_GYRO_DPS_PER_LSB, i16(4) * IMU_GYRO_DPS_PER_LSB, i16(5) * IMU_GYRO_DPS_PER_LSB] });
+  imu.received++;
+  if (imu.samples[0].t < t - IMU_WINDOW_S - 2) imu.samples = imu.samples.filter(s => s.t >= t - IMU_WINDOW_S);
+  imuScheduleDraw();
+}
+
+function imuStats() {
+  const expected = imu.received ? imu.tick + 1 : 0;
+  const lost = expected - imu.received;
+  const tNow = imu.tick * imu.period;
+  const span = Math.min(2, tNow);
+  return {
+    expected, lost,
+    lossPct: expected ? (100 * lost) / expected : 0,
+    rate: span > 0 ? imu.samples.filter(s => s.t > tNow - span).length / span : 0,
+  };
+}
+
+function imuStatusText() {
+  if (imu.error) return imu.error;
+  if (!isV3Box()) return "";
+  if (fwVersion < IMU_MIN_FW) {
+    return `Ce boîtier est en firmware ${fwVersion}. Les mesures en direct demandent le firmware ${IMU_MIN_FW} ou plus : `
+      + "le mettre à jour avec la carte « Mise à jour firmware » plus bas.";
+  }
+  if (!imu.received) return imu.running ? "En attente des premières mesures…" : "";
+  const st = imuStats();
+  const losses = `pertes ${imuFmt(st.lossPct, 1)} % (${st.lost} sur ${st.expected})`;
+  return imu.running
+    ? `${imu.hz} mesures/s demandées — reçu ${imuFmt(st.rate, 1)}/s — ${losses}`
+    : `Arrêté — ${imu.received} mesures reçues, ${losses}`;
+}
+
+function imuDrawChart(canvas, first, scales, digits, valueIds) {
+  const last = imu.samples[imu.samples.length - 1];
+  valueIds.forEach((id, k) => { $(id).textContent = last ? imuFmt(last.v[first + k], digits) : "—"; });
+  if (!canvas.getContext) return;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w || !h) return;
+  const dpr = (typeof devicePixelRatio === "number" && devicePixelRatio) || 1;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  const g = canvas.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+
+  const padL = 42, padR = 8, padT = 8, padB = 18;
+  const pw = w - padL - padR, ph = h - padT - padB;
+  const tNow = last ? last.t : 0, tMin = tNow - IMU_WINDOW_S;
+  let peak = 0;
+  for (const s of imu.samples) {
+    if (s.t < tMin) continue;
+    for (let k = 0; k < 3; k++) peak = Math.max(peak, Math.abs(s.v[first + k]));
+  }
+  const range = scales.find(r => r >= peak) || scales[scales.length - 1];
+  const x = t => padL + ((t - tMin) / IMU_WINDOW_S) * pw;
+  const y = v => padT + (1 - (v + range) / (2 * range)) * ph;
+
+  // Grille : lignes horizontales graduées, un trait vertical toutes les 2 secondes.
+  g.lineWidth = 1;
+  g.font = "11px ui-monospace, Menlo, monospace";
+  g.fillStyle = "#8b98a5";
+  g.textAlign = "right";
+  g.textBaseline = "middle";
+  [-1, -0.5, 0, 0.5, 1].forEach(f => {
+    const yy = Math.round(y(f * range)) + 0.5;
+    const value = f * range;
+    g.strokeStyle = f === 0 ? "#4a5866" : "#232d38";
+    g.beginPath(); g.moveTo(padL, yy); g.lineTo(w - padR, yy); g.stroke();
+    g.fillText(imuFmt(value, Number.isInteger(value) ? 0 : Number.isInteger(value * 10) ? 1 : 2), padL - 6, yy);
+  });
+  g.strokeStyle = "#232d38";
+  for (let s = 0; s <= IMU_WINDOW_S; s += 2) {
+    const xx = Math.round(padL + (s / IMU_WINDOW_S) * pw) + 0.5;
+    g.beginPath(); g.moveTo(xx, padT); g.lineTo(xx, padT + ph); g.stroke();
+  }
+  g.textBaseline = "alphabetic";
+  g.textAlign = "left";   g.fillText(`−${IMU_WINDOW_S} s`, padL, h - 4);
+  g.textAlign = "center"; g.fillText(`−${IMU_WINDOW_S / 2} s`, padL + pw / 2, h - 4);
+  g.textAlign = "right";  g.fillText("maintenant", w - padR, h - 4);
+
+  // Courbes : le trait est interrompu là où des mesures manquent.
+  const gapMax = imu.period * 3;
+  g.lineWidth = 1.5;
+  g.lineJoin = "round";
+  for (let k = 0; k < 3; k++) {
+    let prev = null;
+    g.strokeStyle = IMU_COLORS[k];
+    g.beginPath();
+    for (const s of imu.samples) {
+      if (s.t < tMin) continue;
+      const px = x(s.t), py = y(Math.max(-range, Math.min(range, s.v[first + k])));
+      if (prev === null || s.t - prev > gapMax) g.moveTo(px, py); else g.lineTo(px, py);
+      prev = s.t;
+    }
+    g.stroke();
+  }
+}
+
+function imuDraw() {
+  imu.drawPending = false;
+  imuDrawChart($("imuAccCanvas"), 0, IMU_ACC_SCALES, 2, ["imuAx", "imuAy", "imuAz"]);
+  imuDrawChart($("imuGyroCanvas"), 3, IMU_GYRO_SCALES, 1, ["imuGx", "imuGy", "imuGz"]);
+  $("imuStatus").textContent = imuStatusText();
+}
+
+function imuScheduleDraw() {
+  if (imu.drawPending) return;
+  imu.drawPending = true;
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(imuDraw);
+  else setTimeout(imuDraw, 50);
+}
+
+function renderImu() {
+  const v3 = isV3Box();
+  $("imuCard").style.display = v3 ? "" : "none";
+  $("btnImuStart").disabled = !v3 || fwVersion < IMU_MIN_FW;
+  $("btnImuStop").disabled = !imu.running;
+  $("imuStatus").textContent = imuStatusText();
+  imuScheduleDraw(); // la carte vient peut-être d'apparaître : redessiner à sa taille
+}
+
+$("btnImuStart").onclick = () => { imu.error = ""; send(`IMU,START,${$("selImuRate").value}`); };
+$("btnImuStop").onclick = () => send("IMU,STOP");
+if (typeof window !== "undefined") window.addEventListener("resize", imuScheduleDraw);
+renderImu();
 
 async function dfuUpload(pkg, server) {
   const service = await server.getPrimaryService(DFU_SERVICE);

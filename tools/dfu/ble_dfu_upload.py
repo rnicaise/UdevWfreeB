@@ -12,6 +12,7 @@ NUS_RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
 
 PKG = sys.argv[1] if len(sys.argv) > 1 else "build/dfu_packages/initiator_legacy_ble_v2.zip"
 APP_NAME = sys.argv[2] if len(sys.argv) > 2 else "UWB"
+DFU_NAME = sys.argv[3] if len(sys.argv) > 3 else "UWBR_DFU"
 PORT = "/dev/cu.usbmodem0007602209081"
 
 
@@ -43,7 +44,7 @@ async def main():
     print(f"package: dat={len(dat)} B, bin={len(bin_)} B")
 
     # 0. skip serial phase if bootloader already advertising
-    dev = await BleakScanner.find_device_by_name("UWBR_DFU", timeout=4)
+    dev = await BleakScanner.find_device_by_name(DFU_NAME, timeout=4)
     if dev:
         print("déjà en mode DFU")
     elif await boot_dfu_over_ble():
@@ -74,9 +75,9 @@ async def main():
     for _ in range(10):
         if dev:
             break
-        dev = await BleakScanner.find_device_by_name("UWBR_DFU", timeout=4)
+        dev = await BleakScanner.find_device_by_name(DFU_NAME, timeout=4)
     if not dev:
-        print("UWBR_DFU introuvable")
+        print(f"{DFU_NAME} introuvable")
         return 1
     print(f"bootloader: {dev.address}")
 

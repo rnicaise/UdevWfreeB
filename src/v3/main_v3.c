@@ -8,6 +8,7 @@
  *     "SLAVE xxxx", le rôle étant lu dans le nom du bootloader déjà en place ;
  *   - répond à CFG,GET_ROLE / CFG,GET_FW / CFG,GET_NAME / DIAG,STATUS / PING ;
  *   - passe en mode mise à jour sur BOOT,DFU ;
+ *   - envoie les mesures du capteur en direct sur IMU,START,<hz> (lot 3) ;
  *   - revient seule en mode mise à jour si elle se bloque ou si le Bluetooth
  *     ne démarre pas (chien de garde).
  *
@@ -53,6 +54,14 @@
 #define V3_RTC_COUNTER_MASK       0x00FFFFFFu
 #define V3_BLE_DOWN_LIMIT_TICKS   50u         /* 5 s sans annonce ni connexion */
 
+/* Mesures en direct : une mesure par notification Bluetooth de 20 octets,
+ * soit '#', 18 caractères base64 et '\n'. Les 13 octets codés sont le numéro
+ * du battement (8 bits) puis ax, ay, az en mg et gx, gy, gz bruts, en int16
+ * petit-boutiste. */
+#define V3_STREAM_PAYLOAD_LEN     13u
+#define V3_STREAM_FRAME_LEN       20u
+#define V3_STREAM_FIFO_LEN        32u
+
 typedef enum
 {
     V3_ROLE_UNKNOWN = 0,
@@ -66,6 +75,18 @@ static const char *m_uwb_status = "NOT_RUN";
 static bool m_imu_ok = false;
 static uint32_t m_reset_reason = 0u;
 static volatile uint32_t m_ticks = 0u;
+
+static bool m_stream_on = false;
+static uint32_t m_stream_period_ticks = 0u;      /* période en battements RTC (1/32768 s) */
+static volatile uint32_t m_stream_tick = 0u;     /* périodes écoulées depuis IMU,START */
+static uint32_t m_stream_tick_done = 0u;
+static uint8_t m_stream_fifo[V3_STREAM_FIFO_LEN][V3_STREAM_FRAME_LEN];
+static uint8_t m_stream_fifo_head = 0u;
+static uint8_t m_stream_fifo_count = 0u;
+static uint32_t m_stream_sampled = 0u;
+static uint32_t m_stream_sent = 0u;
+static uint32_t m_stream_dropped = 0u;
+static uint32_t m_stream_read_fail = 0u;
 
 /* Appelée par des sources du SDK Qorvo. */
 void test_run_info(unsigned char *data)
@@ -294,6 +315,31 @@ void RTC2_IRQHandler(void)
         NRF_RTC2->CC[0] = (NRF_RTC2->COUNTER + V3_TICK_PERIOD_RTC_TICKS) & V3_RTC_COUNTER_MASK;
         m_ticks++;
     }
+
+    if (NRF_RTC2->EVENTS_COMPARE[1] != 0u)
+    {
+        uint32_t late;
+        uint32_t steps;
+        uint32_t next;
+
+        NRF_RTC2->EVENTS_COMPARE[1] = 0u;
+        (void)NRF_RTC2->EVENTS_COMPARE[1];
+        /* m_stream_tick compte les périodes réellement écoulées : la page
+         * en déduit l'heure de chaque mesure. Un traitement en retard saute
+         * donc des numéros au lieu de décaler l'horloge. */
+        late = (NRF_RTC2->COUNTER - NRF_RTC2->CC[1]) & V3_RTC_COUNTER_MASK;
+        steps = 1u + (late / m_stream_period_ticks);
+        next = NRF_RTC2->CC[1] + (steps * m_stream_period_ticks);
+        /* Une comparaison à moins de 2 battements du compteur peut être
+         * manquée : viser alors la période suivante. */
+        if (((next - NRF_RTC2->COUNTER) & V3_RTC_COUNTER_MASK) < 3u)
+        {
+            next += m_stream_period_ticks;
+            steps++;
+        }
+        NRF_RTC2->CC[1] = next & V3_RTC_COUNTER_MASK;
+        m_stream_tick += steps;
+    }
 }
 
 static void tick_start(void)
@@ -328,6 +374,174 @@ static void enter_dfu(void)
     (void)sd_power_gpregret_set(0u, (uint32_t)V3_BOOTLOADER_DFU_START);
     (void)sd_nvic_SystemReset();
     NVIC_SystemReset();
+}
+
+/* ------------------------------------------------------ mesures en direct */
+
+static void stream_encode_frame(const uint8_t *payload, uint8_t *frame)
+{
+    static const char alphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    uint8_t *out = frame;
+    uint32_t v;
+
+    *out++ = (uint8_t)'#';
+    /* 13 octets = 4 groupes de 3 octets, puis 1 octet (2 caractères). */
+    for (uint32_t i = 0u; i < 12u; i += 3u)
+    {
+        v = ((uint32_t)payload[i] << 16) | ((uint32_t)payload[i + 1u] << 8) | payload[i + 2u];
+        *out++ = (uint8_t)alphabet[(v >> 18) & 0x3Fu];
+        *out++ = (uint8_t)alphabet[(v >> 12) & 0x3Fu];
+        *out++ = (uint8_t)alphabet[(v >> 6) & 0x3Fu];
+        *out++ = (uint8_t)alphabet[v & 0x3Fu];
+    }
+    v = (uint32_t)payload[12] << 16;
+    *out++ = (uint8_t)alphabet[(v >> 18) & 0x3Fu];
+    *out++ = (uint8_t)alphabet[(v >> 12) & 0x3Fu];
+    *out = (uint8_t)'\n';
+}
+
+static void stream_halt(void)
+{
+    NRF_RTC2->INTENCLR = RTC_INTENCLR_COMPARE1_Msk;
+    m_stream_on = false;
+}
+
+static void stream_push_sample(uint8_t seq)
+{
+    accel_data_t acc;
+    gyro_data_t gyro;
+    uint8_t payload[V3_STREAM_PAYLOAD_LEN];
+    int16_t v[6];
+
+    m_stream_sampled++;
+    if (!accel_read(&acc) || !accel_read_gyro(&gyro))
+    {
+        m_stream_read_fail++;
+        return;
+    }
+
+    v[0] = acc.x;  v[1] = acc.y;  v[2] = acc.z;
+    v[3] = gyro.x; v[4] = gyro.y; v[5] = gyro.z;
+    payload[0] = seq;
+    for (uint32_t i = 0u; i < 6u; i++)
+    {
+        payload[1u + (2u * i)] = (uint8_t)((uint16_t)v[i] & 0xFFu);
+        payload[2u + (2u * i)] = (uint8_t)((uint16_t)v[i] >> 8);
+    }
+
+    /* File pleine : la mesure la plus ancienne est abandonnée, pour que
+     * l'affichage reste en direct. Le trou se voit dans les numéros. */
+    if (m_stream_fifo_count == V3_STREAM_FIFO_LEN)
+    {
+        m_stream_fifo_head = (uint8_t)((m_stream_fifo_head + 1u) % V3_STREAM_FIFO_LEN);
+        m_stream_fifo_count--;
+        m_stream_dropped++;
+    }
+    stream_encode_frame(payload,
+                        m_stream_fifo[(m_stream_fifo_head + m_stream_fifo_count) % V3_STREAM_FIFO_LEN]);
+    m_stream_fifo_count++;
+}
+
+static void stream_service(void)
+{
+    uint32_t tick;
+
+    if (!m_stream_on)
+    {
+        return;
+    }
+    if (!ble_nus_bridge_is_client_ready())
+    {
+        stream_halt();
+        return;
+    }
+
+    tick = m_stream_tick;
+    if (tick != m_stream_tick_done)
+    {
+        m_stream_tick_done = tick;
+        stream_push_sample((uint8_t)tick);
+    }
+
+    while (m_stream_fifo_count > 0u)
+    {
+        if (!ble_nus_bridge_send_packet(m_stream_fifo[m_stream_fifo_head], V3_STREAM_FRAME_LEN))
+        {
+            break;
+        }
+        m_stream_fifo_head = (uint8_t)((m_stream_fifo_head + 1u) % V3_STREAM_FIFO_LEN);
+        m_stream_fifo_count--;
+        m_stream_sent++;
+    }
+}
+
+static void stream_start(const char *rate_text)
+{
+    char line[48];
+    uint32_t hz = 0u;
+
+    stream_halt();
+
+    if ((strcmp(rate_text, "25") == 0) || (strcmp(rate_text, "50") == 0))
+    {
+        hz = (rate_text[0] == '2') ? 25u : 50u;
+    }
+    else if (strcmp(rate_text, "100") == 0)
+    {
+        hz = 100u;
+    }
+    else if (strcmp(rate_text, "200") == 0)
+    {
+        hz = 200u;
+    }
+    else
+    {
+        reply("ERR,IMU_RATE");
+        return;
+    }
+
+    if (!m_imu_ok)
+    {
+        m_imu_ok = accel_init();
+    }
+    /* Le capteur ne descend pas sous 50 mesures par seconde ici. */
+    if (!m_imu_ok || !accel_set_output_rate_hz((uint16_t)((hz < 50u) ? 50u : hz)))
+    {
+        reply("ERR,IMU_UNAVAILABLE");
+        return;
+    }
+
+    m_stream_period_ticks = (32768u + (hz / 2u)) / hz;
+    m_stream_tick = 0u;
+    m_stream_tick_done = 0u;
+    m_stream_fifo_head = 0u;
+    m_stream_fifo_count = 0u;
+    m_stream_sampled = 0u;
+    m_stream_sent = 0u;
+    m_stream_dropped = 0u;
+    m_stream_read_fail = 0u;
+
+    (void)snprintf(line, sizeof(line), "IMU,ON,%lu,%lu",
+                   (unsigned long)hz, (unsigned long)m_stream_period_ticks);
+    reply(line);
+
+    NRF_RTC2->CC[1] = (NRF_RTC2->COUNTER + m_stream_period_ticks) & V3_RTC_COUNTER_MASK;
+    NRF_RTC2->EVENTS_COMPARE[1] = 0u;
+    NRF_RTC2->INTENSET = RTC_INTENSET_COMPARE1_Msk;
+    m_stream_on = true;
+}
+
+static void stream_stop(void)
+{
+    char line[64];
+
+    stream_halt();
+    (void)snprintf(line, sizeof(line), "IMU,OFF,%lu,%lu,%lu,%lu,%lu",
+                   (unsigned long)m_stream_tick, (unsigned long)m_stream_sampled,
+                   (unsigned long)m_stream_sent, (unsigned long)m_stream_dropped,
+                   (unsigned long)m_stream_read_fail);
+    reply(line);
 }
 
 static void handle_command(const char *cmd)
@@ -374,6 +588,18 @@ static void handle_command(const char *cmd)
     if (strcmp(cmd, "BOOT,DFU") == 0)
     {
         enter_dfu();
+        return;
+    }
+
+    if (strncmp(cmd, "IMU,START,", 10) == 0)
+    {
+        stream_start(cmd + 10);
+        return;
+    }
+
+    if (strcmp(cmd, "IMU,STOP") == 0)
+    {
+        stream_stop();
         return;
     }
 
@@ -430,6 +656,8 @@ int main(void)
         {
             handle_command(cmd);
         }
+
+        stream_service();
 
         (void)sd_app_evt_wait();
     }

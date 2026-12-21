@@ -1,8 +1,9 @@
 # Feuille de route — version 3 (sans UWB)
 
-Document de travail, ouvert le 2026-12-21. État : le socle du firmware (lot 1)
-est écrit et compilé, la carte de migration du portail est écrite (voir 5.5).
-**Rien n'a encore tourné sur un boîtier**, et rien n'est publié.
+Document de travail, ouvert le 2026-12-21. État au soir du 2026-12-21 : la
+version 3 tourne sur un boîtier maître (firmware 302), migré par le portail en
+suivant la carte de migration ; les mesures du capteur s'affichent en direct
+(lot 3). Le slave de cette paire n'a pas été relu depuis. Rien n'est publié.
 
 ## 1. Objectif
 
@@ -79,6 +80,20 @@ Le socle ajoute : `CFG,GET_NAME` → `NAME,<nom>`, `PING` → `PONG`,
 `DIAG,STATUS` → `DIAG,UWB=<état>,IMU=<OK|FAIL>,RESET=<cause du dernier
 redémarrage>`. Commande inconnue : `ERR,UNKNOWN_CMD`. Rôle non reconnu :
 `ROLE,INCONNU`, nom `V3 xxxx`, trois bips graves.
+
+Mesures en direct, à partir du firmware 302 :
+
+- `IMU,START,<25|50|100|200>` → `IMU,ON,<cadence>,<période>`, la période étant
+  en battements de l'horloge du boîtier (1/32768 s). Puis une ligne par mesure :
+  `#` suivi de 18 caractères base64, soit 13 octets : numéro de la période
+  (8 bits), ax ay az en mg, gx gy gz bruts (±500 °/s pleine échelle), en
+  entiers 16 bits signés, octet faible en premier. Une mesure tient dans une
+  notification Bluetooth de 20 octets.
+- `IMU,STOP` → `IMU,OFF,<périodes>,<lues>,<envoyées>,<abandonnées>,<lectures
+  ratées>`. L'envoi s'arrête aussi à la déconnexion.
+- Erreurs : `ERR,IMU_RATE`, `ERR,IMU_UNAVAILABLE`.
+- Le numéro avance d'une unité par période écoulée : un saut signale des
+  mesures perdues, et l'heure d'une mesure est numéro × période.
 
 ### 4.2 Sortie de tir du maître (constat du 2026-12-21)
 
@@ -227,9 +242,9 @@ sonde.
 | Lot | Contenu | Validé quand |
 |---|---|---|
 | **0. Départ propre** | **Fait le 2026-12-21.** État de la gamme UWB enregistré dans git, étiquette `gamme-uwb-2026-12-21`, branche `version-3` créée. Non envoyé sur GitHub. | Les deux firmwares se compilent depuis cet état (vérifié, voir 9). |
-| **1. Socle** | **Écrit et compilé le 2026-12-21** (`src/v3/main_v3.c`, configuration `version3_debug`, paquets `version3_v300.zip` et `version3_v301.zip`). Bluetooth, mise à jour, identité selon 4.1, bips de démarrage (maître 2, slave 1), puce UWB mise en sommeil, capteur initialisé, retour automatique en mise à jour. Reste : forcer le rôle à la main (5.6). | Essai 5.7 réussi sur un boîtier avec sonde à portée. **Pas encore fait.** |
+| **1. Socle** | **Fait, validé sur un boîtier maître le 2026-12-21** (`src/v3/main_v3.c`, configuration `version3_debug`). Bluetooth, mise à jour, identité selon 4.1, bips de démarrage (maître 2, slave 1), puce UWB mise en sommeil, capteur initialisé, retour automatique en mise à jour. Reste : forcer le rôle à la main (5.6). | Vu sur le boîtier `MAITRE 6358` : migration depuis la gamme UWB par le portail, rôle reconnu, commandes, mises à jour 300 → 301 → 302. **Non vérifiés** : retour automatique par le chien de garde, sommeil réel de la puce UWB (consommation), mise à jour interrompue. |
 | **2. Portail et migration** | Carte de migration écrite (5.5). Reste : le portail propose lui-même le fichier (D6), adapter le reste de la page au boîtier connecté (masquer les réglages UWB en version 3), publier (D8). | Une paire réelle migrée dans l'ordre, sans sonde, en suivant la carte. |
-| **3. Mesures en direct** | Envoi continu du capteur, courbes des six axes, aide pour trouver le sens du capteur (quel axe voit la gravité). | Débit et pertes mesurés sur Android et sur Mac ; cadence retenue écrite ici. |
+| **3. Mesures en direct** | **Firmware 302 et carte « Mesures en direct » du portail, écrits le 2026-12-21.** Six axes sur 10 secondes, 25 à 200 mesures par seconde, taux de pertes affiché. Reste : 400 mesures par seconde (demande des paquets Bluetooth plus gros), aide au repérage du sens du capteur. | Mesuré depuis le Mac (outil Python, pas Chrome) sur `MAITRE 6358` : 50, 100 et 200 mesures par seconde pendant 10 s chacune, aucune perte. **À faire** : même mesure dans Chrome sur Mac et sur Android, et sur le slave. |
 | **4. Enregistrement** | Séance enregistrée par la page, export CSV avec l'horloge du boîtier, un numéro d'ordre par mesure, la date et l'heure. | Séance de 30 min relue sans trou non signalé. |
 | **5. Logique de chute** | Sur le maître : les trois règles (OTB, low side appui réduit, low side appui très faible), montage du capteur réglé depuis le portail, bip à chaque chute, événement horodaté envoyé à la page. | Mêmes instants de déclenchement que la simulation sur des signaux rejoués ; essais manuels notés. |
 | **6. Conditions réglables** | Seuils et durées modifiables depuis le portail, gardés en mémoire. | Un seuil changé depuis le portail change le comportement sans nouveau firmware. |
@@ -269,6 +284,14 @@ Encore ouvertes :
   choix fait en écrivant la carte de migration, à valider.
 
 ## 8. Points à mesurer, non acquis
+
+- **Capteur du maître `MAITRE 6358`.** Immobile, il affiche 1,07 g au lieu de
+  1 g (−0,26 / −0,03 / 1,04 g). À comparer avec le slave avant de fixer des
+  seuils en g.
+- **Installer un fichier complet à la sonde sur une carte non vierge.** Effacer
+  d'abord toute la zone du firmware : l'outil n'efface que les pages qu'il
+  écrit, et un reste d'ancien firmware fait refuser le nouveau au bootloader
+  (vu le 2026-12-21).
 
 - **Débit Bluetooth vers Chrome.** Les réglages actuels sont au minimum
   (paquets de 20 octets). Il faut les agrandir et mesurer ce qui passe
