@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 960" font-family="Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="ax" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="context-stroke"/>
+    </marker>
+    <marker id="axX" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1f6fd1"/></marker>
+    <marker id="axY" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#d9651a"/></marker>
+  </defs>
+  <rect width="1160" height="960" fill="#ffffff"/>
+
+  <text x="40" y="34" font-size="24" font-weight="bold" fill="#1d2733">Axes du capteur — boîtier maître (carte V-JUMP V1.0)</text>
+  <text x="40" y="60" font-size="16" fill="#55606c">Vue de face, côté composants, tenu debout comme sur la photo du 2026-12-23</text>
+
+  <g transform="translate(0,40)">
+    <!-- antenne du module -->
+    <rect x="271" y="43" width="243" height="117" fill="#f4f4f0" stroke="#9aa3ab"/>
+    <rect x="390" y="60" width="110" height="80" rx="10" fill="#e8d98a" stroke="#c7b65a"/>
+    <text x="300" y="110" font-size="13" fill="#55606c">antenne</text>
+    <!-- carte -->
+    <rect x="100" y="150" width="600" height="700" rx="14" fill="#1d4f9c" stroke="#0e2f63" stroke-width="3"/>
+    <!-- module DWM3001C -->
+    <rect x="280" y="160" width="234" height="209" fill="#f4f4f0" stroke="#9aa3ab"/>
+    <text x="397" y="205" font-size="22" text-anchor="middle" fill="#1d2733">qorvo</text>
+    <text x="397" y="232" font-size="14" text-anchor="middle" fill="#1d2733">DWM3001C</text>
+    <!-- bouton -->
+    <rect x="112" y="190" width="72" height="100" fill="#c9ced3" stroke="#7d868f"/>
+    <circle cx="148" cy="240" r="20" fill="#3a3f45"/>
+    <text x="148" y="318" font-size="14" text-anchor="middle" fill="#dfe7f2">bouton</text>
+    <!-- connecteur BNO -->
+    <text x="656" y="168" font-size="14" text-anchor="middle" fill="#dfe7f2">BNO</text>
+    <g fill="none" stroke="#d8c27a" stroke-width="3">
+      <circle cx="656" cy="190" r="7"/><circle cx="656" cy="226" r="7"/><circle cx="656" cy="262" r="7"/>
+      <circle cx="656" cy="298" r="7"/><circle cx="656" cy="334" r="7"/><circle cx="656" cy="370" r="7"/><circle cx="656" cy="406" r="7"/>
+    </g>
+    <text x="640" y="455" font-size="14" text-anchor="middle" fill="#dfe7f2">GPS</text>
+    <text x="530" y="440" font-size="22" text-anchor="middle" fill="#dfe7f2" font-style="italic">freejump</text>
+    <!-- condensateur et buzzer -->
+    <circle cx="305" cy="555" r="58" fill="#c9ced3" stroke="#7d868f"/>
+    <text x="305" y="560" font-size="14" text-anchor="middle" fill="#3a3f45">1000 µF</text>
+    <circle cx="490" cy="555" r="44" fill="#22262b"/>
+    <text x="490" y="620" font-size="13" text-anchor="middle" fill="#dfe7f2">buzzer</text>
+    <!-- marquage -->
+    <rect x="305" y="672" width="112" height="48" fill="none" stroke="#7fa0d0"/>
+    <text x="361" y="693" font-size="12" text-anchor="middle" fill="#a9c0e2">V-JUMP</text>
+    <text x="361" y="711" font-size="12" text-anchor="middle" fill="#a9c0e2">V1.0</text>
+    <!-- connecteurs bas -->
+    <rect x="110" y="735" width="87" height="105" fill="#f2efe6" stroke="#b8b2a0"/>
+    <text x="153" y="728" font-size="12" text-anchor="middle" fill="#dfe7f2">connecteur</text>
+    <rect x="602" y="720" width="98" height="100" rx="8" fill="#b9bec4" stroke="#6d757d"/>
+    <text x="651" y="708" font-size="14" text-anchor="middle" fill="#dfe7f2">USB</text>
+    <rect x="402" y="813" width="151" height="78" fill="#202327"/>
+    <g fill="#d8c27a"><circle cx="420" cy="870" r="6"/><circle cx="449" cy="870" r="6"/><circle cx="478" cy="870" r="6"/><circle cx="507" cy="870" r="6"/><circle cx="536" cy="870" r="6"/></g>
+
+    <!-- axes, depuis le centre de la carte -->
+    <g stroke-linecap="round">
+      <line x1="400" y1="500" x2="400" y2="250" stroke="#ffffff" stroke-width="16" opacity="0.85"/>
+      <line x1="400" y1="500" x2="400" y2="262" stroke="#1f6fd1" stroke-width="9" marker-end="url(#axX)"/>
+      <line x1="400" y1="500" x2="178" y2="500" stroke="#ffffff" stroke-width="16" opacity="0.85"/>
+      <line x1="400" y1="500" x2="190" y2="500" stroke="#d9651a" stroke-width="9" marker-end="url(#axY)"/>
+    </g>
+    <circle cx="400" cy="500" r="24" fill="#ffffff" stroke="#8a4fd6" stroke-width="6"/>
+    <circle cx="400" cy="500" r="8" fill="#8a4fd6"/>
+    <g font-size="30" font-weight="bold" paint-order="stroke" stroke="#ffffff" stroke-width="6">
+      <text x="418" y="285" fill="#1f6fd1">+X</text>
+      <text x="196" y="485" fill="#d9651a">+Y</text>
+      <text x="430" y="535" fill="#8a4fd6">+Z</text>
+    </g>
+  </g>
+
+  <!-- légende -->
+  <g transform="translate(760,150)" fill="#1d2733">
+    <text font-size="20" font-weight="bold">Sens positifs</text>
+    <rect y="24" width="18" height="18" fill="#1f6fd1"/>
+    <text x="28" y="39" font-size="17"><tspan font-weight="bold">+X</tspan> vers le haut, vers l'antenne</text>
+    <rect y="58" width="18" height="18" fill="#d9651a"/>
+    <text x="28" y="73" font-size="17"><tspan font-weight="bold">+Y</tspan> vers la gauche, côté bouton</text>
+    <text x="28" y="95" font-size="15" fill="#55606c">(−Y vers la droite, côté USB)</text>
+    <rect y="112" width="18" height="18" fill="#8a4fd6"/>
+    <text x="28" y="127" font-size="17"><tspan font-weight="bold">+Z</tspan> sort de la carte vers toi,</text>
+    <text x="28" y="149" font-size="17">côté composants</text>
+    <text x="28" y="171" font-size="15" fill="#55606c">(⊙ : flèche qui sort de la page)</text>
+
+    <text y="225" font-size="20" font-weight="bold">Mesures (gravité, en g)</text>
+    <g font-size="15">
+      <text y="252">Position</text><text x="190" y="252">x</text><text x="245" y="252">y</text><text x="300" y="252">z</text>
+      <line x1="0" y1="260" x2="350" y2="260" stroke="#c9ced3"/>
+      <text y="282">debout</text><text x="175" y="282">+0,98</text><text x="230" y="282">−0,03</text><text x="285" y="282">+0,11</text>
+      <text y="306">penché à droite</text><text x="175" y="306">+0,70</text><text x="230" y="306">+0,67</text><text x="285" y="306">+0,21</text>
+      <text y="330">penché à gauche</text><text x="175" y="330">+0,77</text><text x="230" y="330">−0,62</text><text x="285" y="330">+0,17</text>
+      <text y="354">vers l'avant (mur)</text><text x="175" y="354">+0,56</text><text x="230" y="354">−0,00</text><text x="285" y="354">+0,88</text>
+      <text y="378">vers l'arrière (toi)</text><text x="175" y="378">−0,03</text><text x="230" y="378">−0,12</text><text x="285" y="378">−0,93</text>
+    </g>
+    <text y="420" font-size="15" fill="#55606c">Immobile, l'axe tourné vers le haut lit +1 g.</text>
+    <text y="442" font-size="15" fill="#55606c">Repère direct : X × Y = Z (vérifié).</text>
+    <text y="476" font-size="15" fill="#55606c">Valeurs telles que la page et l'app les</text>
+    <text y="498" font-size="15" fill="#55606c">affichent (repère du firmware, mg / 1000).</text>
+    <text y="532" font-size="15" fill="#55606c">Position du capteur sur la carte : non vue</text>
+    <text y="554" font-size="15" fill="#55606c">(seule la direction des axes compte ici).</text>
+  </g>
+</svg>
