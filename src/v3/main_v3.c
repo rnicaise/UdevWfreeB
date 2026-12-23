@@ -1426,6 +1426,12 @@ int main(void)
     nrf_delay_ms(2);
 
     identity_init();
+    /* Veste : les 4 LED restent allumées. Elles tirent assez de courant
+     * pour que les batteries externes ne se coupent pas (essai 313). */
+    if (m_role == V3_ROLE_MASTER)
+    {
+        bsp_board_leds_on();
+    }
     m_uwb_status = uwb_enter_deep_sleep();
     watchdog_feed();
     m_imu_ok = accel_init();

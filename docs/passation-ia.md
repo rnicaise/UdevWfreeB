@@ -94,7 +94,7 @@ Relevé par Bluetooth depuis le Mac le 2026-12-21.
 
 | Boîtier | État | Source |
 |---|---|---|
-| Maître de la paire en cours (carte `12fb3789`, nom Bluetooth `MAITRE 6358`) | Version 3, **firmware 312**, bootloader `TIR_DFU` | Lu directement (17 h 40) |
+| Maître de la paire en cours (carte `12fb3789`, nom Bluetooth `MAITRE 6358`) | Version 3, **firmware 313** (4 LED allumées), bootloader `TIR_DFU` | Lu directement (17 h 40) |
 | Slave de la même paire (nom Bluetooth `SLAVE B244`) | Version 3, **firmware 312**, bootloader `UWBR_DFU`, rôle SLAVE reconnu | Lu directement (17 h 40) |
 | Paire du 15 octobre | Maître avec bootloader `TIR_DFU`, firmware UWB v1 ou v2 ; slave en v11 ou plus | Historique, non relu |
 | Boîtiers d'autres utilisateurs | Nombre et état inconnus. Ils devront être migrés. | — |
@@ -194,7 +194,7 @@ DFU_SD_REQ=0x102 tools/dfu/make_dfu_package.sh build/version3_debug/version3.hex
   secrets/dfu_private.pem build/dfu_packages/version3_v303.zip 303
 ```
 
-Prochain numéro libre : **313**. Chaque paquet prend un numéro supérieur au
+Prochain numéro libre : **314**. Chaque paquet prend un numéro supérieur au
 précédent.
 
 ### 7.2 Mettre à jour un boîtier version 3 depuis le Mac
