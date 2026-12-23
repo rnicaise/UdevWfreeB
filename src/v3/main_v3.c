@@ -92,6 +92,8 @@ typedef enum
 static v3_role_t m_role = V3_ROLE_UNKNOWN;
 static char m_name[16] = "V3";
 static const char *m_uwb_status = "NOT_RUN";
+static bool m_uwb_rx_load = false;
+extern dwt_config_t config_options;
 static bool m_imu_ok = false;
 static uint32_t m_reset_reason = 0u;
 static volatile uint32_t m_ticks = 0u;
@@ -362,12 +364,44 @@ static const char *uwb_enter_deep_sleep(void)
         return "INIT_FAIL";
     }
 
+    /* Veste : la puce reste en réception permanente, sans rien exploiter.
+     * Elle tire assez de courant pour que les batteries externes ne se
+     * coupent pas (essai 314). */
+    if (m_role == V3_ROLE_MASTER)
+    {
+        if (dwt_configure(&config_options) != DWT_SUCCESS)
+        {
+            return "RX_CONFIG_FAIL";
+        }
+        dwt_setrxtimeout(0u);
+        (void)dwt_rxenable(DWT_START_RX_IMMEDIATE);
+        m_uwb_rx_load = true;
+        return "RX_CHARGE";
+    }
+
     /* Sommeil profond. Le réveil se ferait sur la ligne CS, que plus rien
      * n'actionne ensuite. */
     dwt_configuresleep(DWT_CONFIG, DWT_PRES_SLEEP | DWT_WAKE_CSN | DWT_SLP_EN);
     dwt_entersleep(DWT_DW_IDLE);
 
     return "SLEEP_SENT";
+}
+
+/* Relance la réception toutes les 100 ms : une trame reçue ou une erreur
+ * l'arrête. Rien n'est lu ni exploité. */
+static void uwb_load_service(void)
+{
+    static uint32_t last_tick = 0u;
+    uint32_t now = m_ticks;
+
+    if (!m_uwb_rx_load || now == last_tick)
+    {
+        return;
+    }
+    last_tick = now;
+    dwt_forcetrxoff();
+    dwt_writesysstatuslo(SYS_STATUS_ALL_RX_GOOD | SYS_STATUS_ALL_RX_ERR);
+    (void)dwt_rxenable(DWT_START_RX_IMMEDIATE);
 }
 
 /* ------------------------------------------------------------------ bips */
@@ -1470,6 +1504,7 @@ int main(void)
         stream_service();
         link_service();
         rules_service();
+        uwb_load_service();
 
         (void)sd_app_evt_wait();
     }
