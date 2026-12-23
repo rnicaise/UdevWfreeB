@@ -1,3 +1,4 @@
+import 'package:acquisition/arming.dart';
 import 'package:acquisition/protocol.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -21,6 +22,37 @@ void main() {
     expect(t.push(77), 4);
     expect(t.lost, 1);
     expect(t.received, 4);
+  });
+
+  test('armement GPS V.01', () {
+    final a = Arming();
+    // 1 position par seconde à 20 km/h : armé à 3 s.
+    expect(a.update(0, 20), false);
+    expect(a.update(1, 20), false);
+    expect(a.update(2, 20), false);
+    expect(a.update(3, 20), true);
+    expect(a.armed, true);
+    // Perte de signal 30 s : rien ne change.
+    expect(a.update(33, null), false);
+    expect(a.armed, true);
+    // Lent 9 s : toujours armé ; 10 s : désarmé.
+    for (var t = 40; t < 49; t++) {
+      expect(a.update(t.toDouble(), 5), false);
+    }
+    expect(a.update(50, 5), true);
+    expect(a.armed, false);
+    // 12 km/h : ni armé ni désarmé.
+    final b = Arming();
+    for (var t = 0; t < 20; t++) {
+      expect(b.update(t.toDouble(), 12), false);
+    }
+    // Rapide 2 s, trou de 5 s, rapide 2 s : pas armé (positions non suivies).
+    final c = Arming();
+    c.update(0, 20); c.update(1, 20); c.update(2, 20);
+    c.update(7, 20); c.update(8, 20); c.update(9, 20);
+    expect(c.armed, false);
+    c.update(10, 20);
+    expect(c.armed, true);
   });
 
   test('lignes recollées', () {

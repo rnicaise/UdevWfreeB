@@ -25,6 +25,7 @@
 #define LINK_EVT_TEST           0x01u   /* demandé à la main (ESB,TEST) */
 #define LINK_EVT_CHOC           0x02u   /* pic d'accélération totale */
 #define LINK_EVT_FREIN          0x04u   /* accélération hors gravité forte et tenue */
+#define LINK_EVT_OTB            0x08u   /* règle de la potence V.01 : déclenchement */
 
 /* Délai entre l'heure écrite par le vélo et la réception par la veste :
  * montée de la radio (130 us) et durée du paquet de 30 octets à 2 Mbit/s

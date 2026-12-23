@@ -37,3 +37,8 @@ cc -Wall -Wextra -I "$repo/src/common" -I "$work" -o "$work/test_fall_detect" \
 cc -Wall -Wextra -I "$repo/src/v3" -o "$work/test_link_proto" \
   "$here/test_link_proto.c" "$repo/src/v3/link_proto.c" -lm
 "$work/test_link_proto"
+
+# --- Règles de déclenchement V.01 (src/v3/rules.c) ----------------------------
+cc -Wall -Wextra -I "$repo/src/v3" -o "$work/test_rules" \
+  "$here/test_rules.c" "$repo/src/v3/rules.c" -lm
+"$work/test_rules"

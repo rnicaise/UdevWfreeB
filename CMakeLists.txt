@@ -287,6 +287,7 @@ if(UWB_V3)
         ${CMAKE_SOURCE_DIR}/src/v3/main_v3.c
         ${CMAKE_SOURCE_DIR}/src/v3/link_esb.c
         ${CMAKE_SOURCE_DIR}/src/v3/link_proto.c
+        ${CMAKE_SOURCE_DIR}/src/v3/rules.c
         ${CMAKE_SOURCE_DIR}/src/v3/esb/nrf_esb.c
         ${CMAKE_SOURCE_DIR}/src/accel/accel.c
     )

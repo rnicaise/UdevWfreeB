@@ -44,6 +44,7 @@
 #include "../board/pyro_buzzer.h"
 #include "link_esb.h"
 #include "link_proto.h"
+#include "rules.h"
 
 /* Sortie de tir du maître. Le portage Qorvo utilise cette même broche comme
  * "réveil" de la puce UWB et lui envoie une impulsion dans dwt_probe() : ce
@@ -78,6 +79,8 @@
 #define V3_LINK_DOWN_TICKS        6554u       /* 200 ms sans paquet : liaison perdue */
 #define V3_LINK_EVT_MAX_AGE_TICKS 9830u       /* événement vu à la reprise : 300 ms au plus */
 #define V3_LINK_IMU_HZ            100u
+#define V3_RULES_PERIOD_TICKS     164u        /* dos : 199,8 mesures par seconde */
+#define V3_RULES_IMU_HZ           200u
 
 typedef enum
 {
@@ -116,6 +119,17 @@ static volatile uint32_t m_rtc_state = 0u;
 static bool m_link_wanted = false;
 static volatile uint32_t m_link_tick = 0u;
 static uint32_t m_link_tick_done = 0u;
+static uint32_t m_cc2_period = V3_LINK_PERIOD_TICKS;  /* vélo : liaison ; veste : règles */
+
+/* Règles de déclenchement V.01 */
+static rules_back_t m_rules_back;
+static rules_stem_t m_rules_stem;
+static bool m_rules_on = false;               /* veste : échantillonnage des règles du dos */
+static bool m_armed = false;                  /* armement envoyé par l'app (GPS) */
+static uint32_t m_rules_read_fail = 0u;
+static uint32_t m_rules_samples = 0u;
+static uint32_t m_decl_count = 0u;
+static uint8_t m_trigger_beep = 0u;
 
 /* Liaison : vélo */
 static link_detect_t m_detect;
@@ -433,7 +447,7 @@ void RTC2_IRQHandler(void)
     {
         NRF_RTC2->EVENTS_COMPARE[2] = 0u;
         (void)NRF_RTC2->EVENTS_COMPARE[2];
-        rtc_next_compare(2u, V3_LINK_PERIOD_TICKS, &m_link_tick);
+        rtc_next_compare(2u, m_cc2_period, &m_link_tick);
     }
 
     if (NRF_RTC2->EVENTS_COMPARE[0] != 0u)
@@ -534,6 +548,10 @@ static uint32_t imu_rate_needed(void)
     if (link_esb_is_running() && (m_role == V3_ROLE_SLAVE) && (hz < V3_LINK_IMU_HZ))
     {
         hz = V3_LINK_IMU_HZ;
+    }
+    if (m_rules_on && (hz < V3_RULES_IMU_HZ))
+    {
+        hz = V3_RULES_IMU_HZ;
     }
     return hz;
 }
@@ -720,6 +738,7 @@ static void evt_type_text(uint8_t type, char *out, size_t size)
     if ((type & LINK_EVT_TEST) != 0u)  { (void)strncat(out, "TEST+", size - strlen(out) - 1u); }
     if ((type & LINK_EVT_CHOC) != 0u)  { (void)strncat(out, "CHOC+", size - strlen(out) - 1u); }
     if ((type & LINK_EVT_FREIN) != 0u) { (void)strncat(out, "FREIN+", size - strlen(out) - 1u); }
+    if ((type & LINK_EVT_OTB) != 0u)   { (void)strncat(out, "OTB_POTENCE+", size - strlen(out) - 1u); }
     if (out[0] == '\0')
     {
         (void)strncat(out, "AUCUN+", size - 1u);
@@ -742,6 +761,7 @@ static bool link_start(void)
 
     m_link_seq = 0u;
     link_detect_reset(&m_detect);
+    rules_stem_reset(&m_rules_stem, (float)V3_LINK_PERIOD_TICKS / 32768.0f);
     link_sync_reset(&m_sync);
     m_link_up = false;
     m_link_lost = 0u;
@@ -756,6 +776,7 @@ static bool link_start(void)
         {
             (void)accel_set_output_rate_hz((uint16_t)imu_rate_needed());
         }
+        m_cc2_period = V3_LINK_PERIOD_TICKS;
         NRF_RTC2->CC[2] = (NRF_RTC2->COUNTER + V3_LINK_PERIOD_TICKS) & V3_RTC_COUNTER_MASK;
         NRF_RTC2->EVENTS_COMPARE[2] = 0u;
         m_link_tick_done = m_link_tick;
@@ -766,7 +787,10 @@ static bool link_start(void)
 
 static void link_stop(void)
 {
-    NRF_RTC2->INTENCLR = RTC_INTENCLR_COMPARE2_Msk;
+    if (m_role == V3_ROLE_SLAVE)
+    {
+        NRF_RTC2->INTENCLR = RTC_INTENCLR_COMPARE2_Msk;
+    }
     link_esb_stop();
     m_link_up = false;
 }
@@ -791,6 +815,10 @@ static void link_slave_sample(void)
     d.gyro_raw[0] = gyro.x; d.gyro_raw[1] = gyro.y; d.gyro_raw[2] = gyro.z;
 
     fired = link_detect_step(&m_detect, &m_detect_cfg, t, d.acc_mg);
+    if (rules_stem_step(&m_rules_stem, d.acc_mg, d.gyro_raw) != 0u)
+    {
+        fired |= LINK_EVT_OTB;
+    }
     if (m_test_pending)
     {
         m_test_pending = false;
@@ -821,6 +849,115 @@ static void link_slave_sample(void)
     link_flux_push(&d);
 }
 
+/* ------------------------------------------ règles de déclenchement V.01 */
+
+/* Un déclenchement, vu par la veste (règle du dos ou de la potence). Le tir
+ * n'est pas branché en version 3 (décision D1) : la ligne le dit, et la
+ * veste ne bipe que si l'app l'a armée. Désarmée, le déclenchement est
+ * seulement noté, pour l'analyse. */
+static void rules_trigger(const char *rule, const char *details)
+{
+    char line[160];
+
+    m_decl_count++;
+    (void)snprintf(line, sizeof(line), "DECL,%s,%s,%lu,%s,TIR_BLOQUE",
+                   rule, m_armed ? "ARME" : "DESARME", (unsigned long)v3_time_now(), details);
+    notify(line);
+    if (m_armed)
+    {
+        m_trigger_beep = 1u;
+    }
+}
+
+/* Veste : 200 mesures par seconde pour les règles du dos, que la liaison
+ * tourne ou non. */
+static void rules_start(void)
+{
+    if ((m_role != V3_ROLE_MASTER) || !m_imu_ok)
+    {
+        return;
+    }
+    m_rules_on = true;
+    rules_back_reset(&m_rules_back, (float)V3_RULES_PERIOD_TICKS / 32768.0f);
+    (void)accel_set_output_rate_hz((uint16_t)imu_rate_needed());
+    m_cc2_period = V3_RULES_PERIOD_TICKS;
+    NRF_RTC2->CC[2] = (NRF_RTC2->COUNTER + V3_RULES_PERIOD_TICKS) & V3_RTC_COUNTER_MASK;
+    NRF_RTC2->EVENTS_COMPARE[2] = 0u;
+    m_link_tick_done = m_link_tick;
+    NRF_RTC2->INTENSET = RTC_INTENSET_COMPARE2_Msk;
+}
+
+static void rules_master_sample(void)
+{
+    accel_data_t acc;
+    gyro_data_t gyro;
+    int16_t a[3], g[3];
+    uint8_t fired;
+    char details[96];
+    const rules_back_t *s = &m_rules_back;
+
+    if (!accel_read(&acc) || !accel_read_gyro(&gyro))
+    {
+        m_rules_read_fail++;
+        return;
+    }
+    a[0] = acc.x;  a[1] = acc.y;  a[2] = acc.z;
+    g[0] = gyro.x; g[1] = gyro.y; g[2] = gyro.z;
+    m_rules_samples++;
+    fired = rules_back_step(&m_rules_back, a, g);
+    if (fired == 0u)
+    {
+        return;
+    }
+    /* Valeurs au moment du déclenchement : °/s, °, g x 100. */
+    (void)snprintf(details, sizeof(details),
+                   "bascule=%d,bascule_cum=%d,roulis=%d,roulis_cum=%d,long_cg=%d,norme_cg=%d",
+                   (int)s->pitch, (int)s->pitch_cum, (int)s->roll, (int)s->roll_cum,
+                   (int)(s->lng * 100.0f), (int)(s->norm * 100.0f));
+    if ((fired & RULE_BACK_OTB) != 0u)         { rules_trigger("DOS_OTB", details); }
+    if ((fired & RULE_BACK_LOW_REDUCED) != 0u) { rules_trigger("DOS_LOW_SIDE_REDUIT", details); }
+    if ((fired & RULE_BACK_LOW_VERY) != 0u)    { rules_trigger("DOS_LOW_SIDE_TRES_FAIBLE", details); }
+}
+
+static void rules_service(void)
+{
+    uint32_t tick;
+
+    if (m_rules_on)
+    {
+        tick = m_link_tick;
+        if (tick != m_link_tick_done)
+        {
+            m_link_tick_done = tick;
+            rules_master_sample();
+        }
+    }
+    if (m_trigger_beep != 0u)
+    {
+        m_trigger_beep = 0u;
+        /* Déclenchement armé : trois bips aigus rapides. */
+        for (uint32_t i = 0u; i < 3u; i++)
+        {
+            pyro_buzzer_beep(4000u, 50u);
+            nrf_delay_ms(40);
+        }
+    }
+}
+
+static void rules_status(void)
+{
+    char line[160];
+
+    (void)snprintf(line, sizeof(line),
+                   "REGLES,%s,%s,ARME=%u,decl=%lu,mes=%lu,lect=%lu,up_c=%d;%d;%d",
+                   RULES_VERSION, (m_role == V3_ROLE_MASTER) ? "DOS" : "POTENCE",
+                   m_armed ? 1u : 0u, (unsigned long)m_decl_count, (unsigned long)m_rules_samples,
+                   (unsigned long)m_rules_read_fail,
+                   (int)(m_rules_back.up[0] * 100.0f), (int)(m_rules_back.up[1] * 100.0f),
+                   (int)(m_rules_back.up[2] * 100.0f));
+    reply(line);
+}
+
 /* Veste : un événement du vélo. Le tir n'est pas branché en version 3 : on
  * bipe et on prévient la page. C'est ici que la logique de chute recevra
  * cette donnée en plus de ses propres mesures. */
@@ -845,7 +982,12 @@ static void link_master_event(const link_data_t *d, uint32_t t_rx)
     (void)snprintf(line, sizeof(line), "ESB,EVT,%s,%u,%ld,TIR_BLOQUE",
                    text, (unsigned)d->evt_seq, (long)m_last_latency_us);
     notify(line);
-    m_beep_pending |= d->evt_type;
+    m_beep_pending |= (uint8_t)(d->evt_type & (uint8_t)~LINK_EVT_OTB);
+    if ((d->evt_type & LINK_EVT_OTB) != 0u)
+    {
+        (void)snprintf(line, sizeof(line), "evt=%u,lat_us=%ld", (unsigned)d->evt_seq, (long)m_last_latency_us);
+        rules_trigger("POTENCE_OTB", line);
+    }
 }
 
 static void link_master_service(void)
@@ -1229,6 +1371,20 @@ static void handle_command(const char *cmd)
         return;
     }
 
+    /* Règles V.01 : REGLES,STATUS ; REGLES,ARME,<0|1> (envoyé par l'app
+     * selon le GPS). Désarmé à chaque démarrage. */
+    if (strcmp(cmd, "REGLES,STATUS") == 0)
+    {
+        rules_status();
+        return;
+    }
+    if ((strcmp(cmd, "REGLES,ARME,0") == 0) || (strcmp(cmd, "REGLES,ARME,1") == 0))
+    {
+        m_armed = (cmd[12] == '1');
+        reply(m_armed ? "ACK,REGLES,ARME,1" : "ACK,REGLES,ARME,0");
+        return;
+    }
+
     if (strcmp(cmd, "BOOT,DFU") == 0)
     {
         enter_dfu();
@@ -1283,6 +1439,7 @@ int main(void)
 
     /* La liaison démarre seule dès que le rôle est connu. */
     m_link_wanted = (m_role != V3_ROLE_UNKNOWN);
+    rules_start();
 
     while (true)
     {
@@ -1306,6 +1463,7 @@ int main(void)
 
         stream_service();
         link_service();
+        rules_service();
 
         (void)sd_app_evt_wait();
     }

@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_reactive_ble/flutter_reactive_ble.dart';
 import 'package:geolocator/geolocator.dart';
 
+import 'arming.dart';
 import 'protocol.dart';
 import 'recorder.dart';
 
@@ -41,6 +42,11 @@ class Session extends ChangeNotifier {
   int gpsFixes = 0;
   String gpsError = '';
   List<int>? lastBike; // dernière mesure du vélo (ax ay az mg)
+  final Arming arming = Arming();
+  bool forceArmed = false; // essai à l'arrêt
+  bool? boxArmed; // dernier état confirmé par le boîtier
+  int triggers = 0;
+  bool get armed => forceArmed || arming.armed;
 
   StreamSubscription? _connSub, _notifySub, _gpsSub;
   bool _connecting = false;
@@ -123,8 +129,23 @@ class Session extends ChangeNotifier {
     for (final cmd in ['CFG,GET_FW', 'CFG,GET_ROLE', 'IMU,START,$imuRateHz', 'ESB,FLUX,ON', 'ESB,STATUS']) {
       await send(cmd);
     }
+    await _sendArming();
     _statusTimer?.cancel();
-    _statusTimer = Timer.periodic(const Duration(seconds: 10), (_) => send('ESB,STATUS'));
+    _statusTimer = Timer.periodic(const Duration(seconds: 10), (_) async {
+      await send('ESB,STATUS');
+      await send('REGLES,STATUS');
+      // Le boîtier redémarre désarmé : on renvoie l'état s'il diffère.
+      if (boxArmed != armed) await _sendArming();
+    });
+  }
+
+  Future<void> _sendArming() => send('REGLES,ARME,${armed ? 1 : 0}');
+
+  void setForceArmed(bool v) {
+    forceArmed = v;
+    rec?.note('armement force ${v ? 'oui' : 'non'}');
+    _sendArming();
+    notifyListeners();
   }
 
   Future<void> send(String cmd) async {
@@ -155,6 +176,20 @@ class Session extends ChangeNotifier {
         r.text('boitier', line);
         if (line.startsWith('FW,')) firmware = line.substring(3).split(',').first;
         if (line.startsWith('ROLE,')) role = line.substring(5);
+        if (line.startsWith('ACK,REGLES,ARME,')) boxArmed = line.endsWith('1');
+        if (line.startsWith('REGLES,')) {
+          final m = RegExp(r'ARME=(\d)').firstMatch(line);
+          if (m != null) boxArmed = m.group(1) == '1';
+        }
+        if (line.startsWith('DECL,')) {
+          // DECL,<règle>,ARME|DESARME,<heure boîtier>,<détails>,TIR_BLOQUE
+          final p = line.split(',');
+          triggers++;
+          r.text('evt', line);
+          events.insert(0, EventSeen(DateTime.now(),
+              'DÉCLENCHEMENT ${p.length > 1 ? p[1] : '?'} — ${p.length > 2 && p[2] == 'ARME' ? 'armé (bips)' : 'désarmé, noté'}'));
+          if (events.length > 20) events.removeLast();
+        }
         if (line.startsWith('ESB,EVT,')) {
           final p = line.split(',');
           final lat = p.length > 4 ? int.tryParse(p[4]) : null;
@@ -206,6 +241,11 @@ class Session extends ChangeNotifier {
       _gpsSub = Geolocator.getPositionStream(locationSettings: settings).listen((p) {
         lastPos = p;
         gpsFixes++;
+        final kmh = p.speed >= 0 ? p.speed * 3.6 : null;
+        if (arming.update((rec?.elapsedMs ?? 0) / 1000.0, kmh)) {
+          rec?.note('armement GPS ${arming.armed ? 'ARME' : 'DESARME'} (${kmh?.toStringAsFixed(1)} km/h)');
+          _sendArming();
+        }
         rec?.text('gps',
             'lat=${p.latitude.toStringAsFixed(6)};lon=${p.longitude.toStringAsFixed(6)};alt=${p.altitude.toStringAsFixed(1)};'
             'v_kmh=${(p.speed * 3.6).toStringAsFixed(1)};precision_m=${p.accuracy.toStringAsFixed(0)}');

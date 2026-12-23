@@ -8,6 +8,7 @@ import 'package:flutter_reactive_ble/flutter_reactive_ble.dart';
 
 import 'recorder.dart';
 import 'protocol.dart';
+import 'protocol_v01.dart';
 import 'session.dart';
 
 void main() => runApp(const App());
@@ -19,7 +20,49 @@ class App extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
         title: 'Acquisition vélo',
         theme: ThemeData(colorSchemeSeed: Colors.blue, brightness: Brightness.dark, useMaterial3: true),
-        home: const HomePage(),
+        home: const RootPage(),
+      );
+}
+
+// ------------------------------------------------------------ deux onglets
+
+class RootPage extends StatelessWidget {
+  const RootPage({super.key});
+
+  @override
+  Widget build(BuildContext context) => DefaultTabController(
+        length: 2,
+        child: Scaffold(
+          appBar: AppBar(
+            title: const Text('Acquisition vélo'),
+            bottom: const TabBar(tabs: [
+              Tab(icon: Icon(Icons.fiber_manual_record), text: 'Sorties'),
+              Tab(icon: Icon(Icons.rule), text: 'Protocole $protocolVersion'),
+            ]),
+          ),
+          body: const TabBarView(children: [HomePage(), ProtocolPage()]),
+        ),
+      );
+}
+
+class ProtocolPage extends StatelessWidget {
+  const ProtocolPage({super.key});
+
+  @override
+  Widget build(BuildContext context) => ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Text('Protocole de déclenchement $protocolVersion', style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 4),
+          const Text('Appliqué par le firmware 311 et plus (veste et vélo).', style: TextStyle(color: Colors.white60)),
+          for (final s in protocolV01) ...[
+            const SizedBox(height: 18),
+            Text(s.title, style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 6),
+            for (final l in s.lines)
+              Padding(padding: const EdgeInsets.only(bottom: 6), child: Text(l)),
+          ],
+        ],
       );
 }
 
@@ -98,7 +141,6 @@ class _HomePageState extends State<HomePage> {
       });
     final boxes = list.where((r) => rank(r.name) < 2).toList();
     return Scaffold(
-      appBar: AppBar(title: const Text('Acquisition vélo')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -256,6 +298,16 @@ class _SessionPageState extends State<SessionPage> {
               : p == null
                   ? 'en attente'
                   : '${(p.speed * 3.6).toStringAsFixed(1)} km/h, précision ${p.accuracy.toStringAsFixed(0)} m'),
+          _row('Armement', '${s.armed ? 'ARMÉ' : 'désarmé'}${s.forceArmed ? ' (forcé)' : ' (GPS)'}'
+              '${s.boxArmed == null ? '' : s.boxArmed == s.armed ? ', confirmé par la veste' : ', envoi en cours…'}'),
+          _row('Déclenchements', '${s.triggers}'),
+          if (!s.stopped)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Forcer l\'armement (essai à l\'arrêt)'),
+              value: s.forceArmed,
+              onChanged: s.setForceArmed,
+            ),
           _row('Reconnexions', '${s.reconnects}'),
           _row('Fichier', s.rec?.file.uri.pathSegments.last ?? '…'),
           const SizedBox(height: 12),
