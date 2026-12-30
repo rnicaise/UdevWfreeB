@@ -93,6 +93,7 @@ static v3_role_t m_role = V3_ROLE_UNKNOWN;
 static char m_name[16] = "V3";
 static const char *m_uwb_status = "NOT_RUN";
 static bool m_uwb_rx_load = false;
+static void rtc_arm_compare(uint32_t channel, uint32_t period);
 extern dwt_config_t config_options;
 static bool m_imu_ok = false;
 static uint32_t m_reset_reason = 0u;
@@ -387,6 +388,48 @@ static const char *uwb_enter_deep_sleep(void)
     return "SLEEP_SENT";
 }
 
+/* Garde-fou : une comparaison active qui n'a rien compté depuis 300 ms est
+ * réarmée. Ses périodes font au plus 10 ms. */
+static uint32_t m_rtc_rearm = 0u;
+
+static void rtc_watch_one(uint32_t channel, uint32_t period, uint32_t count,
+                          uint32_t *last_count, uint32_t *still)
+{
+    if ((NRF_RTC2->INTENSET & (RTC_INTENSET_COMPARE0_Msk << channel)) == 0u)
+    {
+        *still = 0u;
+        *last_count = count;
+        return;
+    }
+    if (count != *last_count)
+    {
+        *last_count = count;
+        *still = 0u;
+        return;
+    }
+    if (++(*still) >= 3u)
+    {
+        *still = 0u;
+        m_rtc_rearm++;
+        rtc_arm_compare(channel, period);
+    }
+}
+
+static void rtc_watch(void)
+{
+    static uint32_t last_tick = 0u;
+    static uint32_t c1 = 0u, s1 = 0u, c2 = 0u, s2 = 0u;
+    uint32_t now = m_ticks;
+
+    if (now == last_tick)
+    {
+        return;
+    }
+    last_tick = now;
+    rtc_watch_one(1u, m_stream_period_ticks, m_stream_tick, &c1, &s1);
+    rtc_watch_one(2u, m_cc2_period, m_link_tick, &c2, &s2);
+}
+
 /* Relance la réception toutes les 100 ms : une trame reçue ou une erreur
  * l'arrête. Rien n'est lu ni exploité. */
 static void uwb_load_service(void)
@@ -463,6 +506,19 @@ static void rtc_next_compare(uint32_t channel, uint32_t period, volatile uint32_
     }
     NRF_RTC2->CC[channel] = next & V3_RTC_COUNTER_MASK;
     *count += steps;
+}
+
+/* Arme une comparaison périodique. L'événement est effacé AVANT d'écrire
+ * la cible : une comparaison qui tombe pendant la suite reste en attente
+ * et lève l'interruption dès qu'elle est autorisée. Dans l'ordre inverse,
+ * elle était effacée et la suivante n'arrivait qu'au tour complet du
+ * compteur, 512 s plus tard (trou de 517 s vu le 30/12). */
+static void rtc_arm_compare(uint32_t channel, uint32_t period)
+{
+    NRF_RTC2->EVENTS_COMPARE[channel] = 0u;
+    (void)NRF_RTC2->EVENTS_COMPARE[channel];
+    NRF_RTC2->CC[channel] = (NRF_RTC2->COUNTER + period) & V3_RTC_COUNTER_MASK;
+    NRF_RTC2->INTENSET = RTC_INTENSET_COMPARE0_Msk << channel;
 }
 
 void RTC2_IRQHandler(void)
@@ -732,15 +788,12 @@ static void stream_start(const char *rate_text)
 
     /* Le dernier champ est l'heure du boîtier au départ : la mesure numéro
      * n est prise vers départ + n périodes. */
-    NRF_RTC2->CC[1] = (NRF_RTC2->COUNTER + m_stream_period_ticks) & V3_RTC_COUNTER_MASK;
     (void)snprintf(line, sizeof(line), "IMU,ON,%lu,%lu,%lu",
                    (unsigned long)hz, (unsigned long)m_stream_period_ticks,
                    (unsigned long)v3_time_now());
-    reply(line);
-
-    NRF_RTC2->EVENTS_COMPARE[1] = 0u;
-    NRF_RTC2->INTENSET = RTC_INTENSET_COMPARE1_Msk;
     m_stream_on = true;
+    rtc_arm_compare(1u, m_stream_period_ticks);
+    reply(line);
 }
 
 static void stream_stop(void)
@@ -811,10 +864,8 @@ static bool link_start(void)
             (void)accel_set_output_rate_hz((uint16_t)imu_rate_needed());
         }
         m_cc2_period = V3_LINK_PERIOD_TICKS;
-        NRF_RTC2->CC[2] = (NRF_RTC2->COUNTER + V3_LINK_PERIOD_TICKS) & V3_RTC_COUNTER_MASK;
-        NRF_RTC2->EVENTS_COMPARE[2] = 0u;
         m_link_tick_done = m_link_tick;
-        NRF_RTC2->INTENSET = RTC_INTENSET_COMPARE2_Msk;
+        rtc_arm_compare(2u, V3_LINK_PERIOD_TICKS);
     }
     return ok;
 }
@@ -915,10 +966,8 @@ static void rules_start(void)
     rules_back_reset(&m_rules_back, (float)V3_RULES_PERIOD_TICKS / 32768.0f);
     (void)accel_set_output_rate_hz((uint16_t)imu_rate_needed());
     m_cc2_period = V3_RULES_PERIOD_TICKS;
-    NRF_RTC2->CC[2] = (NRF_RTC2->COUNTER + V3_RULES_PERIOD_TICKS) & V3_RTC_COUNTER_MASK;
-    NRF_RTC2->EVENTS_COMPARE[2] = 0u;
     m_link_tick_done = m_link_tick;
-    NRF_RTC2->INTENSET = RTC_INTENSET_COMPARE2_Msk;
+    rtc_arm_compare(2u, V3_RULES_PERIOD_TICKS);
 }
 
 static void rules_master_sample(void)
@@ -1380,9 +1429,9 @@ static void handle_command(const char *cmd)
 
     if (strcmp(cmd, "DIAG,STATUS") == 0)
     {
-        (void)snprintf(line, sizeof(line), "DIAG,UWB=%s,IMU=%s,RESET=0x%lX",
+        (void)snprintf(line, sizeof(line), "DIAG,UWB=%s,IMU=%s,RESET=0x%lX,RTC_REARM=%lu",
                        m_uwb_status, m_imu_ok ? "OK" : "FAIL",
-                       (unsigned long)m_reset_reason);
+                       (unsigned long)m_reset_reason, (unsigned long)m_rtc_rearm);
         reply(line);
         return;
     }
@@ -1505,6 +1554,7 @@ int main(void)
         link_service();
         rules_service();
         uwb_load_service();
+        rtc_watch();
 
         (void)sd_app_evt_wait();
     }
